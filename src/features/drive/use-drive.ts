@@ -1,0 +1,276 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { errorMessage } from '@/application/error-message';
+import type { AppSession } from '@/application/session';
+import { MEBIBYTE } from '@/domain/constants';
+import { isAbort } from '@/domain/errors';
+import type { CatalogEntry } from '@/domain/manifest';
+import type { Checkpoint, TransferProgress } from '@/domain/ports';
+import { restoreBackup } from '@/domain/restore';
+import { uploadBackup } from '@/domain/upload';
+import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
+
+export interface DriveState {
+  readonly entries: readonly CatalogEntry[];
+  readonly pending: readonly Checkpoint[];
+  readonly loading: boolean;
+  readonly transferring: boolean;
+  readonly progress: TransferProgress | undefined;
+  readonly error: string | undefined;
+  readonly notice: string | undefined;
+}
+
+export interface DriveActions {
+  readonly state: DriveState;
+  readonly refresh: () => void;
+  readonly upload: (files: readonly File[]) => void;
+  readonly restore: (entry: CatalogEntry) => void;
+  readonly exportManifest: (entry: CatalogEntry) => void;
+  readonly forgetCheckpoint: (id: string) => void;
+  readonly pause: () => void;
+  readonly dismissMessage: () => void;
+}
+
+export function useDrive(session: AppSession): DriveActions {
+  const [state, setState] = useState<DriveState>({
+    entries: [],
+    pending: [],
+    loading: true,
+    transferring: false,
+    progress: undefined,
+    error: undefined,
+    notice: undefined,
+  });
+  const activeOperation = useRef<AbortController | undefined>(undefined);
+  const mounted = useRef(true);
+  const lastProgress = useRef<
+    | { readonly time: number; readonly stage: TransferProgress['stage']; readonly part: number }
+    | undefined
+  >(undefined);
+
+  const reportError = useCallback((error: unknown): void => {
+    if (!mounted.current) {
+      return;
+    }
+    setState((current) => ({
+      ...current,
+      error: isAbort(error) ? undefined : errorMessage(error),
+      notice: isAbort(error)
+        ? 'Операция остановлена. Загрузку можно продолжить, выбрав тот же файл.'
+        : undefined,
+    }));
+  }, []);
+
+  const load = useCallback(
+    async (signal: AbortSignal): Promise<void> => {
+      const [entries, pending] = await Promise.all([
+        session.transport.listBackups(signal),
+        session.checkpoints.list(session.transport.accountId),
+      ]);
+      if (!signal.aborted && mounted.current) {
+        setState((current) => ({ ...current, entries, pending, loading: false }));
+      }
+    },
+    [session],
+  );
+
+  useEffect(() => {
+    mounted.current = true;
+    const controller = new AbortController();
+    load(controller.signal).catch((error: unknown) => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      reportError(error);
+      setState((current) => ({ ...current, loading: false }));
+    });
+    return (): void => {
+      mounted.current = false;
+      controller.abort();
+      activeOperation.current?.abort();
+    };
+  }, [load, reportError]);
+
+  function updateProgress(progress: TransferProgress): void {
+    const now = performance.now();
+    const previous = lastProgress.current;
+    if (
+      previous?.stage === progress.stage &&
+      previous.part === progress.part &&
+      now - previous.time < 100 &&
+      progress.completedBytes < progress.totalBytes
+    ) {
+      return;
+    }
+    lastProgress.current = { time: now, stage: progress.stage, part: progress.part };
+    if (mounted.current) {
+      setState((current) => ({ ...current, progress }));
+    }
+  }
+
+  function begin(): AbortController | undefined {
+    if (activeOperation.current) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    activeOperation.current = controller;
+    setState((current) => ({
+      ...current,
+      transferring: true,
+      error: undefined,
+      notice: undefined,
+    }));
+    return controller;
+  }
+
+  async function finish(controller: AbortController): Promise<void> {
+    try {
+      if (mounted.current) {
+        const pending = await session.checkpoints.list(session.transport.accountId);
+        setState((current) => ({ ...current, pending }));
+      }
+    } finally {
+      if (activeOperation.current === controller) {
+        activeOperation.current = undefined;
+      }
+      if (mounted.current) {
+        setState((current) => ({ ...current, transferring: false, progress: undefined }));
+      }
+    }
+  }
+
+  async function performUpload(files: readonly File[]): Promise<void> {
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    try {
+      let count = 0;
+      for (const file of files) {
+        if (session.mode === 'demo' && file.size > 32 * MEBIBYTE) {
+          throw new Error('DEMO_SIZE_LIMIT');
+        }
+        const entry = await uploadBackup(file, session.transport, session.checkpoints, {
+          signal: controller.signal,
+          onProgress: updateProgress,
+          ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE } : {}),
+        });
+        count += 1;
+        if (mounted.current) {
+          setState((current) => ({
+            ...current,
+            entries: [entry, ...current.entries.filter((item) => item.id !== entry.id)],
+          }));
+        }
+      }
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          notice: `Сохранено файлов: ${String(count)}. Копии готовы к восстановлению.`,
+        }));
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'DEMO_SIZE_LIMIT') {
+        setState((current) => ({
+          ...current,
+          error:
+            'В деморежиме можно проверить файлы до 32 МиБ. Для больших файлов подключите Telegram.',
+        }));
+      } else {
+        reportError(error);
+      }
+    } finally {
+      await finish(controller);
+    }
+  }
+
+  async function performRestore(entry: CatalogEntry): Promise<void> {
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    // A save picker requires the original user gesture, before any Telegram request.
+    let sink: Awaited<ReturnType<typeof chooseDownloadSink>> | undefined;
+    try {
+      sink = await chooseDownloadSink(entry.name, entry.size);
+      const manifest = await session.transport.loadManifest(entry, controller.signal);
+      const destination = sink;
+      sink = undefined;
+      await restoreBackup(manifest, session.transport, destination, {
+        signal: controller.signal,
+        onProgress: updateProgress,
+      });
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          notice: 'Файл восстановлен. Все контрольные суммы совпали.',
+        }));
+      }
+    } catch (error) {
+      if (sink) {
+        await sink.abort().catch(reportError);
+      }
+      reportError(error);
+    } finally {
+      await finish(controller);
+    }
+  }
+
+  async function performExport(entry: CatalogEntry): Promise<void> {
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    try {
+      const manifest = await session.transport.loadManifest(entry, controller.signal);
+      saveBlob(
+        new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }),
+        `${manifest.id}.cloudtg.json`,
+      );
+    } catch (error) {
+      reportError(error);
+    } finally {
+      await finish(controller);
+    }
+  }
+
+  return {
+    state,
+    refresh(): void {
+      if (activeOperation.current) {
+        return;
+      }
+      setState((current) => ({ ...current, loading: true, error: undefined }));
+      load(new AbortController().signal).catch((error: unknown) => {
+        reportError(error);
+        setState((current) => ({ ...current, loading: false }));
+      });
+    },
+    upload(files): void {
+      performUpload(files).catch(reportError);
+    },
+    restore(entry): void {
+      performRestore(entry).catch(reportError);
+    },
+    exportManifest(entry): void {
+      performExport(entry).catch(reportError);
+    },
+    forgetCheckpoint(id): void {
+      if (activeOperation.current) {
+        return;
+      }
+      session.checkpoints
+        .remove(id)
+        .then(() => load(new AbortController().signal))
+        .catch(reportError);
+    },
+    pause(): void {
+      activeOperation.current?.abort();
+    },
+    dismissMessage(): void {
+      setState((current) => ({ ...current, error: undefined, notice: undefined }));
+    },
+  };
+}

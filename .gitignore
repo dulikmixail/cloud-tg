@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.env*
+!.env.example
+.DS_Store
+.npm-cache/
+.openai/*.tar.gz
+.openai/*.zip
+
+.openai/*.local.json

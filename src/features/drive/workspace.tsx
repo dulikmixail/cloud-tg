@@ -1,0 +1,364 @@
+'use client';
+import {
+  ArrowRight,
+  CloudUpload,
+  FolderClosed,
+  HardDrive,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { JSX } from 'react';
+import { useRef, useState } from 'react';
+
+import type { AppSession } from '@/application/session';
+import { About } from '@/components/about';
+import type { Section } from '@/components/app-shell';
+import { Shell } from '@/components/app-shell';
+import { FileTable } from '@/components/file-table';
+import { formatBytes } from '@/components/format';
+import { PendingUploads } from '@/components/pending-uploads';
+import { TransferCard } from '@/components/transfer-card';
+
+import type { Filter } from './file-filter';
+import { matchesFilter } from './file-filter';
+import { useDrive } from './use-drive';
+
+interface WorkspaceProps {
+  readonly session: AppSession;
+  readonly onConnect: () => void;
+  readonly onLogout: () => void;
+  readonly sessionBusy?: boolean;
+}
+
+export function Workspace({
+  session,
+  onConnect,
+  onLogout,
+  sessionBusy = false,
+}: WorkspaceProps): JSX.Element {
+  const drive = useDrive(session);
+  const { state } = drive;
+  const [section, setSection] = useState<Section>('files');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [sort, setSort] = useState('newest');
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const busy = state.transferring || sessionBusy;
+  const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
+  const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
+  const entries = state.entries
+    .filter(
+      (entry) =>
+        entry.name.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')) &&
+        matchesFilter(entry.name, filter),
+    )
+    .toSorted((a, b) =>
+      sort === 'name'
+        ? a.name.localeCompare(b.name, 'ru')
+        : sort === 'size'
+          ? b.size - a.size
+          : b.createdAt.localeCompare(a.createdAt),
+    );
+
+  function chooseFiles(): void {
+    fileInput.current?.click();
+  }
+
+  return (
+    <Shell
+      session={session}
+      section={section}
+      onNavigate={setSection}
+      onConnect={onConnect}
+      onLogout={onLogout}
+      busy={busy || state.loading}
+      pendingCount={state.pending.length}
+      usedBytes={usedBytes}
+    >
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        className="sr-only"
+        aria-label="Файлы для резервного копирования"
+        tabIndex={-1}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          if (files.length > 0) {
+            drive.upload(files);
+          }
+        }}
+      />
+      {session.mode === 'demo' && (
+        <div className="demo-banner">
+          <span>
+            <Sparkles size={15} aria-hidden="true" />
+            <strong>Деморежим</strong>
+            <span className="demo-description">
+              Файлы только в памяти вкладки · до 32 МиБ на файл
+            </span>
+          </span>
+          <button type="button" disabled={busy} onClick={onConnect}>
+            Подключить Telegram
+            <ArrowRight size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      <div className="page-heading">
+        <div>
+          <span className="eyebrow">ВАШЕ ЛИЧНОЕ ОБЛАКО</span>
+          <h1>
+            {section === 'files'
+              ? 'Мой диск'
+              : section === 'transfers'
+                ? 'Передачи'
+                : 'Как это работает'}
+            <span className="heading-dot">.</span>
+          </h1>
+          <p>
+            {section === 'files'
+              ? 'Всё важное — в одном месте.'
+              : section === 'transfers'
+                ? 'Каждая часть на своём месте.'
+                : 'От первой загрузки до восстановления.'}
+          </p>
+        </div>
+        {section !== 'about' && (
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={chooseFiles}
+            disabled={busy || state.loading}
+          >
+            <Plus size={18} aria-hidden="true" />
+            Загрузить файлы
+          </button>
+        )}
+      </div>
+      {(state.error ?? state.notice) && (
+        <div
+          className={state.error ? 'message message-error' : 'message message-success'}
+          role={state.error ? 'alert' : 'status'}
+        >
+          <span>{state.error ?? state.notice}</span>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={drive.dismissMessage}
+            aria-label="Закрыть уведомление"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {state.progress && <TransferCard progress={state.progress} onPause={drive.pause} />}
+      {section === 'about' ? (
+        <About />
+      ) : section === 'transfers' ? (
+        <PendingUploads
+          pending={state.pending}
+          onChoose={chooseFiles}
+          onForget={drive.forgetCheckpoint}
+          busy={busy}
+        />
+      ) : (
+        <>
+          <div className="stats-grid">
+            <article>
+              <span className="stat-icon stat-blue">
+                <FolderClosed size={21} aria-hidden="true" />
+              </span>
+              <div>
+                <span>Всего файлов</span>
+                <strong>
+                  {state.entries.length}
+                  <small>копий</small>
+                </strong>
+              </div>
+              <span className="stat-corner">
+                <ArrowRight size={17} aria-hidden="true" />
+              </span>
+            </article>
+            <article>
+              <span className="stat-icon stat-green">
+                <HardDrive size={21} aria-hidden="true" />
+              </span>
+              <div>
+                <span>Объём копий</span>
+                <strong>{formatBytes(usedBytes)}</strong>
+              </div>
+            </article>
+            <article>
+              <span className="stat-icon stat-purple">
+                <ShieldCheck size={22} aria-hidden="true" />
+              </span>
+              <div>
+                <span>Сохранено частей</span>
+                <strong>
+                  {partCount}
+                  <small>с SHA-256</small>
+                </strong>
+              </div>
+            </article>
+          </div>
+          <button
+            type="button"
+            className={dragging ? 'dropzone dragging' : 'dropzone'}
+            onClick={chooseFiles}
+            disabled={busy || state.loading}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => {
+              setDragging(false);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              if (!busy && !state.loading) {
+                drive.upload(Array.from(event.dataTransfer.files));
+              }
+            }}
+          >
+            <span className="upload-cloud">
+              <CloudUpload size={31} strokeWidth={1.5} aria-hidden="true" />
+            </span>
+            <span>
+              <strong>Перетащите файлы сюда</strong>
+              <span>
+                или <span className="inline-link">выберите на компьютере</span>
+              </span>
+            </span>
+            <span className="dropzone-note">
+              {session.mode === 'demo'
+                ? 'Демо · части по 1 МиБ'
+                : 'Большие файлы разделим автоматически'}
+              <ShieldCheck size={15} aria-hidden="true" />
+            </span>
+          </button>
+          <section className="files-panel">
+            <div className="files-toolbar">
+              <div className="section-heading">
+                <h2>Все файлы</h2>
+                <span className="count-badge">{state.entries.length}</span>
+              </div>
+              <div className="toolbar-controls">
+                <label className="search-field">
+                  <Search size={16} aria-hidden="true" />
+                  <span className="sr-only">Поиск файлов</span>
+                  <input
+                    placeholder="Найти файл…"
+                    value={query}
+                    onChange={(event) => {
+                      setQuery(event.currentTarget.value);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Обновить список из Telegram"
+                  title="Обновить каталог"
+                  disabled={busy || state.loading}
+                  onClick={drive.refresh}
+                >
+                  <RefreshCw
+                    size={17}
+                    className={state.loading ? 'spinning' : undefined}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </div>
+            <div className="filter-row">
+              <div className="filter-tabs" role="group" aria-label="Тип файлов">
+                {(
+                  [
+                    ['all', 'Все'],
+                    ['documents', 'Документы'],
+                    ['images', 'Изображения'],
+                    ['other', 'Другие'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={filter === value}
+                    className={filter === value ? 'filter-tab selected' : 'filter-tab'}
+                    onClick={() => {
+                      setFilter(value);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="sort-field">
+                <span className="sr-only">Сортировка</span>
+                <select
+                  value={sort}
+                  onChange={(event) => {
+                    setSort(event.currentTarget.value);
+                  }}
+                >
+                  <option value="newest">Сначала новые</option>
+                  <option value="name">По названию</option>
+                  <option value="size">По размеру</option>
+                </select>
+              </label>
+            </div>
+            {state.loading ? (
+              <div className="small-empty" role="status">
+                <RefreshCw className="spinning" size={25} aria-hidden="true" />
+                <p>Собираем ваш каталог…</p>
+              </div>
+            ) : entries.length > 0 ? (
+              <FileTable
+                entries={entries}
+                busy={busy}
+                onRestore={drive.restore}
+                onExport={drive.exportManifest}
+              />
+            ) : (
+              <div className="small-empty">
+                <FolderClosed size={33} aria-hidden="true" />
+                <h3>
+                  {state.entries.length > 0 ? 'Ничего не найдено' : 'Ваш диск готов к первой копии'}
+                </h3>
+                <p>
+                  {state.entries.length > 0
+                    ? 'Попробуйте другое название или тип файла.'
+                    : 'Выберите файлы на компьютере или перетащите их сюда.'}
+                </p>
+              </div>
+            )}
+            <div className="table-footer">
+              <span>
+                {entries.length} из {state.entries.length} файлов
+              </span>
+              <span>
+                <ShieldCheck size={13} aria-hidden="true" />
+                Проверка SHA-256 при восстановлении
+              </span>
+            </div>
+          </section>
+          {state.pending.length > 0 && (
+            <PendingUploads
+              pending={state.pending}
+              onChoose={chooseFiles}
+              onForget={drive.forgetCheckpoint}
+              busy={busy}
+            />
+          )}
+        </>
+      )}
+    </Shell>
+  );
+}
