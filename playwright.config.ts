@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const channel = process.env['PLAYWRIGHT_CHANNEL'];
+const port = Number(process.env['PLAYWRIGHT_PORT'] ?? '3100');
+if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+  throw new Error('PLAYWRIGHT_PORT must be an integer between 1 and 65535.');
+}
+const baseURL = `http://127.0.0.1:${String(port)}`;
 
 export default defineConfig({
   testDir: './e2e',
@@ -8,7 +13,7 @@ export default defineConfig({
   forbidOnly: Boolean(process.env['CI']),
   retries: process.env['CI'] ? 1 : 0,
   reporter: 'list',
-  use: { baseURL: 'http://127.0.0.1:3000', trace: 'retain-on-failure' },
+  use: { baseURL, trace: 'retain-on-failure' },
   projects: [
     {
       name: 'desktop',
@@ -28,9 +33,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'npm run preview',
-    url: 'http://127.0.0.1:3000',
-    reuseExistingServer: !process.env['CI'],
+    command: `node node_modules/serve/build/main.js out --listen tcp://127.0.0.1:${String(port)}`,
+    url: baseURL,
+    reuseExistingServer: false,
     timeout: 30_000,
   },
 });

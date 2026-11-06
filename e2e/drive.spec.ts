@@ -155,5 +155,13 @@ test('loads Telegram WebAssembly from the static build and cancels a connection'
   expect((await wasm).ok()).toBe(true);
   await dialog.getByRole('button', { name: 'Закрыть подключение' }).click();
   await expect(dialog).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      page.evaluate(async () => {
+        const { held } = await navigator.locks.query();
+        return held?.some((lock) => lock.name === 'cloud-tg-telegram-session') ?? false;
+      }),
+    )
+    .toBe(false);
   expect(errors).toEqual([]);
 });

@@ -55,7 +55,8 @@ async function lockSession(): Promise<() => void> {
 }
 
 export class TelegramGateway {
-  private closed = false;
+  private closing: Promise<void> | undefined;
+  private loggingOut: Promise<void> | undefined;
 
   public constructor(
     private readonly client: TelegramClient,
@@ -109,24 +110,62 @@ export class TelegramGateway {
     return profile(await this.client.checkPassword({ password, abortSignal: signal }));
   }
 
-  public async close(): Promise<void> {
-    if (this.closed) {
-      return;
+  public close(): Promise<void> {
+    if (this.loggingOut) {
+      return this.loggingOut;
     }
-    this.closed = true;
+    this.closing ??= this.shutdown(false);
+    return this.closing;
+  }
+
+  private async shutdown(clearLocalSession: boolean): Promise<void> {
     try {
       await this.client.destroy();
+      if (clearLocalSession) {
+        const cleanup = await Promise.allSettled([
+          Promise.resolve().then(clearCredentials),
+          Promise.resolve().then(async (): Promise<void> => {
+            await deleteDB(SESSION_DATABASE);
+          }),
+        ]);
+        if (cleanup.some((result) => result.status === 'rejected')) {
+          throw new BackupError(
+            'STORAGE',
+            'Сессия Telegram отозвана, но локальные данные не удалось полностью удалить. Очистите данные Cloud TG в браузере.',
+          );
+        }
+      }
     } finally {
       this.releaseLock();
     }
   }
 
-  private async logout(): Promise<void> {
+  private logout(): Promise<void> {
+    if (this.loggingOut) {
+      return this.loggingOut;
+    }
+    if (this.closing) {
+      return Promise.reject(
+        new BackupError(
+          'ACCOUNT',
+          'Клиент Telegram уже закрыт. При необходимости отзовите сессию в Telegram: Настройки → Устройства.',
+        ),
+      );
+    }
+    this.loggingOut = this.revokeAndClose().catch((error: unknown) => {
+      if (!this.closing) {
+        this.loggingOut = undefined;
+      }
+      throw error;
+    });
+    return this.loggingOut;
+  }
+
+  private async revokeAndClose(): Promise<void> {
     // Keep the session and credentials if Telegram could not revoke authorization.
     await this.client.logOut();
-    await this.close();
-    clearCredentials();
-    await deleteDB(SESSION_DATABASE);
+    this.closing = this.shutdown(true);
+    await this.closing;
   }
 
   public session(user: TelegramProfile): AppSession {
