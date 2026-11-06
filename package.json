@@ -10,7 +10,7 @@
     "dev": "next dev --webpack --hostname 127.0.0.1",
     "build": "next build --webpack",
     "preview": "serve out --listen tcp://127.0.0.1:3000",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint . --max-warnings=0 && stylelint 'src/**/*.css' --max-warnings=0",
     "lint:fix": "eslint . --fix && stylelint 'src/**/*.css' --fix",
     "format": "prettier . --write",
