@@ -49,6 +49,38 @@ export async function uploadBackup(
       if (committed.size !== file.size) {
         throw new BackupError('INVALID_DATA', 'Размер сохранённой копии не совпадает с исходным.');
       }
+      const manifest = manifestSchema.parse(await transport.loadManifest(committed, signal));
+      if (
+        manifest.id !== checkpoint.id ||
+        manifest.id !== committed.id ||
+        manifest.name !== file.name ||
+        manifest.size !== file.size
+      ) {
+        throw new BackupError(
+          'INVALID_DATA',
+          'Описание сохранённой копии не совпадает с исходным файлом.',
+        );
+      }
+      for (const part of manifest.parts) {
+        assertNotAborted(signal);
+        const start = part.index * manifest.chunkSize;
+        onProgress({
+          stage: 'hashing',
+          name: file.name,
+          completedBytes: start,
+          totalBytes: file.size,
+          part: part.index + 1,
+          partCount: manifest.parts.length,
+        });
+        const digest = await hashBlob(file.slice(start, start + part.size), signal);
+        if (digest !== part.sha256) {
+          throw new BackupError(
+            'CHECKSUM',
+            'Исходный файл изменился. Начните отдельную резервную копию.',
+          );
+        }
+      }
+      assertNotAborted(signal);
       await store.remove(checkpoint.id);
       return committed;
     }

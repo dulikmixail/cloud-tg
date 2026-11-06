@@ -2,10 +2,28 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { DemoTransport, MemoryCheckpoints } from '@/infrastructure/demo';
 
-import { hashBlob } from './hashing';
+import { fingerprintFile, hashBlob } from './hashing';
 import { restoreBackup } from './restore';
 import { noProgress, RecordingSink, signal } from './test-helpers';
 import { uploadBackup } from './upload';
+
+async function preparePendingCleanup(
+  file: File,
+  chunkSize: number,
+): Promise<{ readonly transport: DemoTransport; readonly store: MemoryCheckpoints }> {
+  const transport = new DemoTransport();
+  const store = new MemoryCheckpoints();
+  const remove = store.remove.bind(store);
+  vi.spyOn(store, 'remove')
+    .mockRejectedValueOnce(new Error('checkpoint cleanup failed'))
+    .mockImplementation(remove);
+  await expect(
+    uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress, chunkSize }),
+  ).rejects.toThrow('checkpoint cleanup failed');
+  expect(await store.list(transport.accountId)).toHaveLength(1);
+  expect(await transport.listBackups(signal())).toHaveLength(1);
+  return { transport, store };
+}
 
 describe('backup transfer', () => {
   it('round-trips binary content across multiple parts and a fresh local index', async () => {
@@ -87,21 +105,157 @@ describe('backup transfer', () => {
 
   it('does not publish a second manifest after checkpoint cleanup failed', async () => {
     const file = new File(['abcdef'], 'backup.txt');
-    const transport = new DemoTransport();
-    const store = new MemoryCheckpoints();
-    const remove = store.remove.bind(store);
-    vi.spyOn(store, 'remove').mockRejectedValueOnce(new Error('disk')).mockImplementation(remove);
+    const { transport, store } = await preparePendingCleanup(file, 4);
     const commit = vi.spyOn(transport, 'commitBackup');
+    const upload = vi.spyOn(transport, 'uploadPart');
+    const loadManifest = vi.spyOn(transport, 'loadManifest');
+    await uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress });
+    expect(loadManifest).toHaveBeenCalledTimes(1);
+    expect(commit).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(await transport.listBackups(signal())).toHaveLength(1);
+    expect(await store.list(transport.accountId)).toHaveLength(0);
+  });
+
+  it('rejects changed middle bytes after a committed backup failed to clear its checkpoint', async () => {
+    const bytes = new Uint8Array(256 * 1024).fill(17);
+    const original = new File([bytes], 'original.bin', { lastModified: 42 });
+    const { transport, store } = await preparePendingCleanup(original, 64 * 1024);
+    const pending = await store.list(transport.accountId);
+    const commit = vi.spyOn(transport, 'commitBackup');
+    const upload = vi.spyOn(transport, 'uploadPart');
+    bytes[150_000] = 18;
+    const changed = new File([bytes], 'original.bin', { lastModified: 42 });
+    expect(await fingerprintFile(changed, signal())).toBe(
+      await fingerprintFile(original, signal()),
+    );
+
+    await expect(
+      uploadBackup(changed, transport, store, { signal: signal(), onProgress: noProgress }),
+    ).rejects.toMatchObject({ code: 'CHECKSUM' });
+    expect(await store.list(transport.accountId)).toEqual(pending);
+    expect(commit).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+
+    await uploadBackup(original, transport, store, { signal: signal(), onProgress: noProgress });
+    expect(await store.list(transport.accountId)).toHaveLength(0);
+    expect(commit).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('preserves the checkpoint when the committed manifest cannot be loaded', async () => {
+    const file = new File(['abcdef'], 'backup.txt');
+    const { transport, store } = await preparePendingCleanup(file, 4);
+    const pending = await store.list(transport.accountId);
+    vi.spyOn(transport, 'loadManifest').mockRejectedValue(new Error('manifest unavailable'));
+
+    await expect(
+      uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress }),
+    ).rejects.toThrow('manifest unavailable');
+    expect(await store.list(transport.accountId)).toEqual(pending);
+  });
+
+  it('compares the source with committed manifest hashes rather than checkpoint hashes', async () => {
+    const file = new File(['abcdef'], 'backup.txt');
+    const { transport, store } = await preparePendingCleanup(file, 4);
+    const pending = await store.list(transport.accountId);
+    const loadManifest = transport.loadManifest.bind(transport);
+    vi.spyOn(transport, 'loadManifest').mockImplementation(async (entry, abortSignal) => {
+      const manifest = await loadManifest(entry, abortSignal);
+      return {
+        ...manifest,
+        parts: manifest.parts.map((part, index) =>
+          index === manifest.parts.length - 1 ? { ...part, sha256: '0'.repeat(64) } : part,
+        ),
+      };
+    });
+
+    await expect(
+      uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress }),
+    ).rejects.toMatchObject({ code: 'CHECKSUM' });
+    expect(await store.list(transport.accountId)).toEqual(pending);
+  });
+
+  it.each(['id', 'name', 'size'] as const)(
+    'rejects a committed manifest whose %s does not match the selected source',
+    async (field) => {
+      const file = new File(['abcdef'], 'backup.txt');
+      const { transport, store } = await preparePendingCleanup(file, 4);
+      const pending = await store.list(transport.accountId);
+      const loadManifest = transport.loadManifest.bind(transport);
+      vi.spyOn(transport, 'loadManifest').mockImplementation(async (entry, abortSignal) => {
+        const manifest = await loadManifest(entry, abortSignal);
+        if (field === 'id') {
+          return { ...manifest, id: crypto.randomUUID() };
+        }
+        if (field === 'name') {
+          return { ...manifest, name: 'other.txt' };
+        }
+        return { ...manifest, size: 0, parts: [] };
+      });
+
+      await expect(
+        uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress }),
+      ).rejects.toMatchObject({ code: 'INVALID_DATA' });
+      expect(await store.list(transport.accountId)).toEqual(pending);
+    },
+  );
+
+  it('preserves the checkpoint when the committed manifest has an invalid part layout', async () => {
+    const file = new File(['abcdef'], 'backup.txt');
+    const { transport, store } = await preparePendingCleanup(file, 4);
+    const pending = await store.list(transport.accountId);
+    const loadManifest = transport.loadManifest.bind(transport);
+    vi.spyOn(transport, 'loadManifest').mockImplementation(async (entry, abortSignal) => {
+      const manifest = await loadManifest(entry, abortSignal);
+      return { ...manifest, parts: manifest.parts.toReversed() };
+    });
+
+    await expect(
+      uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress }),
+    ).rejects.toThrow();
+    expect(await store.list(transport.accountId)).toEqual(pending);
+  });
+
+  it('preserves the checkpoint when committed source verification is paused', async () => {
+    const file = new File(['abcdef'], 'backup.txt');
+    const { transport, store } = await preparePendingCleanup(file, 4);
+    const pending = await store.list(transport.accountId);
+    const controller = new AbortController();
+
     await expect(
       uploadBackup(file, transport, store, {
-        signal: signal(),
-        onProgress: noProgress,
-        chunkSize: 4,
+        signal: controller.signal,
+        onProgress(progress) {
+          if (progress.stage === 'hashing' && progress.part === 2) {
+            controller.abort();
+          }
+        },
       }),
-    ).rejects.toThrow('disk');
-    await uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress });
-    expect(commit).toHaveBeenCalledTimes(1);
-    expect(await transport.listBackups(signal())).toHaveLength(1);
+    ).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(controller.signal.aborted).toBe(true);
+    expect(await store.list(transport.accountId)).toEqual(pending);
+  });
+
+  it('honors cancellation after loading a committed empty-file manifest', async () => {
+    const file = new File([], 'empty.txt');
+    const { transport, store } = await preparePendingCleanup(file, 4);
+    const pending = await store.list(transport.accountId);
+    const controller = new AbortController();
+    const loadManifest = transport.loadManifest.bind(transport);
+    vi.spyOn(transport, 'loadManifest').mockImplementation(async (entry, abortSignal) => {
+      const manifest = await loadManifest(entry, abortSignal);
+      controller.abort();
+      return manifest;
+    });
+
+    await expect(
+      uploadBackup(file, transport, store, {
+        signal: controller.signal,
+        onProgress: noProgress,
+      }),
+    ).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(await store.list(transport.accountId)).toEqual(pending);
   });
 
   it('detects changed middle bytes even if size, timestamp and fingerprint samples match', async () => {
