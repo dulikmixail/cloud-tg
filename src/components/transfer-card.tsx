@@ -7,10 +7,15 @@ import { formatBytes } from './format';
 
 interface TransferCardProps {
   readonly progress: TransferProgress;
+  readonly bytesPerSecond: number | undefined;
   readonly onPause: () => void;
 }
 
-export function TransferCard({ progress, onPause }: TransferCardProps): JSX.Element {
+export function TransferCard({
+  progress,
+  bytesPerSecond,
+  onPause,
+}: TransferCardProps): JSX.Element {
   const percent =
     progress.totalBytes === 0
       ? 100
@@ -45,6 +50,17 @@ export function TransferCard({ progress, onPause }: TransferCardProps): JSX.Elem
             {labels[progress.stage]} · часть {progress.part} из {progress.partCount}
           </span>
           <span>
+            {(progress.stage === 'uploading' || progress.stage === 'downloading') && (
+              <>
+                <span aria-label="Скорость передачи">
+                  Скорость:{' '}
+                  {bytesPerSecond === undefined
+                    ? '—'
+                    : `${formatBytes(Math.round(bytesPerSecond))}/с`}
+                </span>
+                {' · '}
+              </>
+            )}
             {formatBytes(progress.completedBytes)} / {formatBytes(progress.totalBytes)}
           </span>
         </div>

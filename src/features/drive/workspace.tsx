@@ -157,7 +157,13 @@ export function Workspace({
           </button>
         </div>
       )}
-      {state.progress && <TransferCard progress={state.progress} onPause={drive.pause} />}
+      {state.progress && (
+        <TransferCard
+          progress={state.progress}
+          bytesPerSecond={state.bytesPerSecond}
+          onPause={drive.pause}
+        />
+      )}
       {section === 'about' ? (
         <About />
       ) : section === 'transfers' ? (

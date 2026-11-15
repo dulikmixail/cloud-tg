@@ -20,6 +20,14 @@ export async function restoreBackup(
       assertNotAborted(options.signal);
       const hash = sha256.create();
       let received = 0;
+      options.onProgress({
+        stage: 'downloading',
+        name: manifest.name,
+        completedBytes,
+        totalBytes: manifest.size,
+        part: part.index + 1,
+        partCount: manifest.parts.length,
+      });
       for await (const bytes of transport.downloadPart(part, options.signal)) {
         assertNotAborted(options.signal);
         received += bytes.byteLength;

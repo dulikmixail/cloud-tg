@@ -68,6 +68,69 @@ test('uploads multiple parts, searches and restores exactly the original bytes',
   );
 });
 
+test('shows transfer speed and clears a stalled rate while restoring', async ({
+  page,
+}, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      value: (): Promise<unknown> =>
+        Promise.resolve({
+          createWritable: (): Promise<unknown> => {
+            let writes = 0;
+            return Promise.resolve({
+              write(): Promise<void> {
+                writes += 1;
+                if (writes === 2) {
+                  return new Promise<void>((resolve) => {
+                    window.addEventListener(
+                      'resume-test-restore',
+                      () => {
+                        resolve();
+                      },
+                      { once: true },
+                    );
+                  });
+                }
+                return Promise.resolve();
+              },
+              close: (): Promise<void> => Promise.resolve(),
+              abort: (): Promise<void> => Promise.resolve(),
+            });
+          },
+        }),
+      configurable: true,
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await expect(page.getByRole('table')).toBeVisible();
+  await page.getByLabel('Файлы для резервного копирования').setInputFiles({
+    name: 'speed.bin',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.alloc(2 * 1024 * 1024 + 117, 17),
+  });
+  await expect(page.getByRole('status')).toContainText('Копии готовы');
+  await page.getByRole('button', { name: 'Восстановить speed.bin', exact: true }).click();
+  const speed = page.getByLabel('Скорость передачи', { exact: true });
+  await expect(speed).toContainText('/с');
+  await expect(speed).not.toHaveText('Скорость: 0 Б/с');
+  await page.getByRole('region', { name: 'Текущая передача' }).screenshot({
+    path: testInfo.outputPath('transfer-speed.png'),
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await expect(speed).toHaveText('Скорость: 0 Б/с');
+  await page.evaluate(() => window.dispatchEvent(new Event('resume-test-restore')));
+  await expect(page.getByRole('status')).toContainText('Все контрольные суммы совпали');
+  await expect(speed).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('filters, shows help and exports an independent manifest', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Попробовать демо' }).click();

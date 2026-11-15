@@ -12,12 +12,15 @@ import { restoreBackup } from '@/domain/restore';
 import { uploadBackup } from '@/domain/upload';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
 
+import { TransferSpeed } from './transfer-speed';
+
 export interface DriveState {
   readonly entries: readonly CatalogEntry[];
   readonly pending: readonly Checkpoint[];
   readonly loading: boolean;
   readonly transferring: boolean;
   readonly progress: TransferProgress | undefined;
+  readonly bytesPerSecond: number | undefined;
   readonly error: string | undefined;
   readonly notice: string | undefined;
 }
@@ -40,11 +43,13 @@ export function useDrive(session: AppSession): DriveActions {
     loading: true,
     transferring: false,
     progress: undefined,
+    bytesPerSecond: undefined,
     error: undefined,
     notice: undefined,
   });
   const activeOperation = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
+  const transferSpeed = useRef(new TransferSpeed());
   const lastProgress = useRef<
     | { readonly time: number; readonly stage: TransferProgress['stage']; readonly part: number }
     | undefined
@@ -93,8 +98,27 @@ export function useDrive(session: AppSession): DriveActions {
     };
   }, [load, reportError]);
 
+  useEffect(() => {
+    if (!state.transferring) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (!mounted.current) {
+        return;
+      }
+      const bytesPerSecond = transferSpeed.current.read(performance.now());
+      setState((current) =>
+        current.bytesPerSecond === bytesPerSecond ? current : { ...current, bytesPerSecond },
+      );
+    }, 500);
+    return (): void => {
+      window.clearInterval(timer);
+    };
+  }, [state.transferring]);
+
   function updateProgress(progress: TransferProgress): void {
     const now = performance.now();
+    transferSpeed.current.update(progress, now);
     const previous = lastProgress.current;
     if (
       previous?.stage === progress.stage &&
@@ -106,7 +130,14 @@ export function useDrive(session: AppSession): DriveActions {
     }
     lastProgress.current = { time: now, stage: progress.stage, part: progress.part };
     if (mounted.current) {
-      setState((current) => ({ ...current, progress }));
+      setState((current) => ({
+        ...current,
+        progress,
+        bytesPerSecond:
+          current.progress?.stage === progress.stage && current.progress.name === progress.name
+            ? current.bytesPerSecond
+            : undefined,
+      }));
     }
   }
 
@@ -116,9 +147,12 @@ export function useDrive(session: AppSession): DriveActions {
     }
     const controller = new AbortController();
     activeOperation.current = controller;
+    transferSpeed.current.reset();
+    lastProgress.current = undefined;
     setState((current) => ({
       ...current,
       transferring: true,
+      bytesPerSecond: undefined,
       error: undefined,
       notice: undefined,
     }));
@@ -134,9 +168,15 @@ export function useDrive(session: AppSession): DriveActions {
     } finally {
       if (activeOperation.current === controller) {
         activeOperation.current = undefined;
+        transferSpeed.current.reset();
       }
       if (mounted.current) {
-        setState((current) => ({ ...current, transferring: false, progress: undefined }));
+        setState((current) => ({
+          ...current,
+          transferring: false,
+          progress: undefined,
+          bytesPerSecond: undefined,
+        }));
       }
     }
   }

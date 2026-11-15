@@ -125,6 +125,16 @@ export async function uploadBackup(
           signal,
         })
       : undefined;
+    if (!recovered) {
+      onProgress({
+        stage: 'uploading',
+        name: file.name,
+        completedBytes: range.start,
+        totalBytes: file.size,
+        part: range.index + 1,
+        partCount: ranges.length,
+      });
+    }
     const part =
       recovered ??
       (await transport.uploadPart({
