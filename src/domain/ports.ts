@@ -69,6 +69,7 @@ export interface BackupTransport {
   hasPart(part: Part, signal: AbortSignal): Promise<boolean>;
   commitBackup(manifest: Manifest, signal: AbortSignal): Promise<CatalogEntry>;
   loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest>;
+  deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void>;
   downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array>;
 }
 

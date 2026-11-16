@@ -8,6 +8,7 @@ import {
   FileText,
   Music2,
   ShieldCheck,
+  Trash2,
   Video,
 } from 'lucide-react';
 import type { JSX } from 'react';
@@ -19,8 +20,12 @@ import { extension, formatBytes, formatDate } from './format';
 interface FileTableProps {
   readonly entries: readonly CatalogEntry[];
   readonly busy: boolean;
+  readonly selectedIds: ReadonlySet<string>;
+  readonly onToggleSelected: (id: string) => void;
+  readonly onToggleAll: () => void;
   readonly onRestore: (entry: CatalogEntry) => void;
   readonly onExport: (entry: CatalogEntry) => void;
+  readonly onDelete: (entry: CatalogEntry) => void;
 }
 
 export function FileIcon({ name }: { readonly name: string }): JSX.Element {
@@ -74,13 +79,35 @@ export function FileIcon({ name }: { readonly name: string }): JSX.Element {
   );
 }
 
-export function FileTable({ entries, busy, onRestore, onExport }: FileTableProps): JSX.Element {
+export function FileTable({
+  entries,
+  busy,
+  selectedIds,
+  onToggleSelected,
+  onToggleAll,
+  onRestore,
+  onExport,
+  onDelete,
+}: FileTableProps): JSX.Element {
   return (
     <div className="table-scroll">
       <table className="file-table">
         <thead>
           <tr>
-            <th scope="col">Название</th>
+            <th scope="col">
+              <label className="select-all-label">
+                <input
+                  type="checkbox"
+                  aria-label="Выбрать все видимые файлы"
+                  checked={
+                    entries.length > 0 && entries.every((entry) => selectedIds.has(entry.id))
+                  }
+                  disabled={busy}
+                  onChange={onToggleAll}
+                />
+                Название
+              </label>
+            </th>
             <th scope="col">Размер</th>
             <th scope="col">Добавлен</th>
             <th scope="col">Статус</th>
@@ -91,9 +118,21 @@ export function FileTable({ entries, busy, onRestore, onExport }: FileTableProps
         </thead>
         <tbody>
           {entries.map((entry) => (
-            <tr key={entry.id}>
+            <tr
+              key={entry.id}
+              className={selectedIds.has(entry.id) ? 'file-row-selected' : undefined}
+            >
               <td>
                 <div className="file-name-cell">
+                  <input
+                    type="checkbox"
+                    aria-label={`Выбрать ${entry.name}`}
+                    checked={selectedIds.has(entry.id)}
+                    disabled={busy}
+                    onChange={() => {
+                      onToggleSelected(entry.id);
+                    }}
+                  />
                   <FileIcon name={entry.name} />
                   <div>
                     <strong title={entry.name}>{entry.name}</strong>
@@ -136,6 +175,18 @@ export function FileTable({ entries, busy, onRestore, onExport }: FileTableProps
                     }}
                   >
                     <ArrowDownToLine size={18} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button delete-action"
+                    aria-label={`Удалить ${entry.name}`}
+                    title="Удалить копию"
+                    disabled={busy}
+                    onClick={() => {
+                      onDelete(entry);
+                    }}
+                  >
+                    <Trash2 size={17} aria-hidden="true" />
                   </button>
                 </div>
               </td>

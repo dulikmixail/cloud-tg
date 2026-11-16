@@ -1,5 +1,53 @@
 import { expect, test } from '@playwright/test';
 
+test('follows the system theme and persists a manual choice', async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+  });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/');
+  const root = page.locator('html');
+  const system = page.getByRole('button', { name: 'Как в системе' });
+  const light = page.getByRole('button', { name: 'Светлая тема' });
+  const dark = page.getByRole('button', { name: 'Тёмная тема' });
+  await expect(system).toHaveAttribute('aria-pressed', 'true');
+  await expect(root).toHaveCSS('background-color', 'rgb(16, 24, 39)');
+  await page.screenshot({ path: testInfo.outputPath('welcome-dark.png') });
+
+  await light.click();
+  await expect(root).toHaveCSS('background-color', 'rgb(247, 249, 252)');
+  await expect(light).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(light).toHaveAttribute('aria-pressed', 'true');
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await expect(root).toHaveCSS('background-color', 'rgb(247, 249, 252)');
+
+  await dark.click();
+  await expect(root).toHaveCSS('background-color', 'rgb(16, 24, 39)');
+  await page.reload();
+  await expect(dark).toHaveAttribute('aria-pressed', 'true');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveCSS('background-color', 'rgb(16, 24, 39)');
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await expect(page.getByRole('table')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('workspace-dark.png') });
+  await page.getByRole('button', { name: 'Удалить Начните здесь.md' }).click();
+  await page.getByRole('dialog').screenshot({ path: testInfo.outputPath('delete-dark.png') });
+  await page.getByRole('dialog').getByRole('button', { name: 'Отмена' }).click();
+
+  await system.click();
+  await expect(root).not.toHaveAttribute('data-theme');
+  await expect(root).toHaveCSS('background-color', 'rgb(247, 249, 252)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(root).toHaveCSS('background-color', 'rgb(16, 24, 39)');
+  expect(await page.evaluate(() => localStorage.getItem('cloud-tg-theme'))).toBeNull();
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
 test('opens without an account and supports keyboard-friendly authentication', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => {
@@ -62,6 +110,84 @@ test('uploads multiple parts, searches and restores exactly the original bytes',
   }
   expect(Buffer.concat(received)).toEqual(original);
   await expect(page.getByRole('status')).toContainText('Все контрольные суммы совпали');
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
+test('confirms deletion, removes only the selected backup and updates totals', async ({
+  page,
+}, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await expect(page.getByRole('table')).toBeVisible();
+  const rows = page.getByRole('row');
+  await expect(rows).toHaveCount(4);
+  await page.getByRole('button', { name: 'Удалить Начните здесь.md' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить копию?' });
+  await expect(dialog).toContainText('Начните здесь.md');
+  await dialog.screenshot({ path: testInfo.outputPath('delete-dialog.png') });
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(rows).toHaveCount(4);
+  await page.getByRole('button', { name: 'Удалить Начните здесь.md' }).click();
+  await dialog.getByRole('button', { name: 'Удалить копию' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByRole('status')).toContainText('Копия «Начните здесь.md» удалена');
+  await expect(page.getByText('2 из 2 файлов')).toBeVisible();
+  await page.getByRole('button', { name: 'Обновить список из Telegram' }).click();
+  await expect(rows).toHaveCount(3);
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
+test('selects multiple files across a filter and deletes them together', async ({
+  page,
+}, testInfo) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await expect(page.getByRole('table')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Выбрать Начните здесь.md' }).check();
+  await page.getByRole('checkbox', { name: 'Выбрать Настройки проекта.json' }).check();
+  await expect(page.getByText('Выбрано: 2')).toBeVisible();
+
+  await page.getByLabel('Поиск файлов', { exact: true }).fill('Начните');
+  const selectAll = page.getByRole('checkbox', { name: 'Выбрать все видимые файлы' });
+  await expect(selectAll).toBeChecked();
+  await selectAll.uncheck();
+  await expect(page.getByText('Выбрано: 1')).toBeVisible();
+  await selectAll.check();
+  await expect(page.getByText('Выбрано: 2')).toBeVisible();
+  await page.getByRole('button', { name: 'Удалить выбранные' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Удалить выбранные копии?' });
+  await expect(dialog.getByRole('list', { name: 'Файлы для удаления' })).toContainText(
+    'Начните здесь.md',
+  );
+  await expect(dialog.getByRole('list', { name: 'Файлы для удаления' })).toContainText(
+    'Настройки проекта.json',
+  );
+  await dialog.screenshot({ path: testInfo.outputPath('bulk-delete-dialog.png') });
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(page.getByText('Выбрано: 2')).toBeVisible();
+  await page.getByRole('button', { name: 'Удалить выбранные' }).click();
+  await dialog.getByRole('button', { name: 'Удалить выбранные файлы' }).click();
+  await expect(page.getByRole('status')).toContainText('Удалено файлов: 2');
+  await expect(page.getByText('Выбрано: 2')).toHaveCount(0);
+  await page.getByLabel('Поиск файлов', { exact: true }).fill('');
+  await expect(page.getByRole('row')).toHaveCount(2);
+  await expect(page.getByRole('row').filter({ hasText: 'Личные заметки.txt' })).toBeVisible();
+  await page.getByRole('button', { name: 'Обновить список из Telegram' }).click();
+  await expect(page.getByRole('row')).toHaveCount(2);
   expect(errors).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

@@ -18,10 +18,12 @@ import type { AppSession } from '@/application/session';
 import { About } from '@/components/about';
 import type { Section } from '@/components/app-shell';
 import { Shell } from '@/components/app-shell';
+import { DeleteDialog } from '@/components/delete-dialog';
 import { FileTable } from '@/components/file-table';
 import { formatBytes } from '@/components/format';
 import { PendingUploads } from '@/components/pending-uploads';
 import { TransferCard } from '@/components/transfer-card';
+import type { CatalogEntry } from '@/domain/manifest';
 
 import type { Filter } from './file-filter';
 import { matchesFilter } from './file-filter';
@@ -47,6 +49,10 @@ export function Workspace({
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState('newest');
   const [dragging, setDragging] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [deleteTargets, setDeleteTargets] = useState<readonly CatalogEntry[] | undefined>(
+    undefined,
+  );
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = state.transferring || sessionBusy;
   const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
@@ -64,6 +70,31 @@ export function Workspace({
           ? b.size - a.size
           : b.createdAt.localeCompare(a.createdAt),
     );
+  const selectedEntries = state.entries.filter((entry) => selectedIds.has(entry.id));
+
+  function toggleSelected(id: string): void {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function toggleAllVisible(): void {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (entries.every((entry) => next.has(entry.id))) {
+        entries.forEach((entry) => next.delete(entry.id));
+      } else {
+        entries.forEach((entry) => next.add(entry.id));
+      }
+      return next;
+    });
+  }
 
   function chooseFiles(): void {
     fileInput.current?.click();
@@ -320,6 +351,31 @@ export function Workspace({
                 </select>
               </label>
             </div>
+            {selectedEntries.length > 0 && (
+              <div className="bulk-actions">
+                <span>Выбрано: {selectedEntries.length}</span>
+                <button
+                  type="button"
+                  className="button button-danger button-small"
+                  disabled={busy || state.loading}
+                  onClick={() => {
+                    setDeleteTargets(selectedEntries);
+                  }}
+                >
+                  Удалить выбранные
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  disabled={busy || state.loading}
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                  }}
+                >
+                  Снять выбор
+                </button>
+              </div>
+            )}
             {state.loading ? (
               <div className="small-empty" role="status">
                 <RefreshCw className="spinning" size={25} aria-hidden="true" />
@@ -329,8 +385,14 @@ export function Workspace({
               <FileTable
                 entries={entries}
                 busy={busy}
+                selectedIds={selectedIds}
+                onToggleSelected={toggleSelected}
+                onToggleAll={toggleAllVisible}
                 onRestore={drive.restore}
                 onExport={drive.exportManifest}
+                onDelete={(entry) => {
+                  setDeleteTargets([entry]);
+                }}
               />
             ) : (
               <div className="small-empty">
@@ -364,6 +426,18 @@ export function Workspace({
             />
           )}
         </>
+      )}
+      {deleteTargets && (
+        <DeleteDialog
+          entries={deleteTargets}
+          onCancel={() => {
+            setDeleteTargets(undefined);
+          }}
+          onConfirm={() => {
+            drive.deleteBackups(deleteTargets);
+            setDeleteTargets(undefined);
+          }}
+        />
       )}
     </Shell>
   );

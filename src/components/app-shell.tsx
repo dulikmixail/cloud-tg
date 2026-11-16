@@ -16,6 +16,7 @@ import type { JSX, ReactNode } from 'react';
 import type { AppSession } from '@/application/session';
 
 import { formatBytes } from './format';
+import { ThemeControl } from './theme-control';
 
 export type Section = 'files' | 'transfers' | 'about';
 
@@ -172,6 +173,7 @@ export function Shell({
                 ? 'Подключено к Telegram'
                 : 'Ваше личное облако'}
           </span>
+          <ThemeControl />
           {session && (
             <div className="mobile-account">
               <span>{session.mode === 'demo' ? 'Деморежим' : session.displayName}</span>

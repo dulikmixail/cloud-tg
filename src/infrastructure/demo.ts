@@ -106,6 +106,19 @@ export class DemoTransport implements BackupTransport {
     return Promise.resolve(parseManifest(backup.json));
   }
 
+  public deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void> {
+    assertNotAborted(signal);
+    const backup = this.backups.get(entry.id);
+    if (backup?.entry.messageId !== entry.messageId) {
+      throw new BackupError('INVALID_DATA', 'Копия не найдена. Обновите список файлов.');
+    }
+    for (const part of parseManifest(backup.json).parts) {
+      this.parts.delete(part.messageId);
+    }
+    this.backups.delete(entry.id);
+    return Promise.resolve();
+  }
+
   public async *downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array> {
     const data = this.parts.get(part.messageId);
     if (!data) {

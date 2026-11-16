@@ -26,6 +26,30 @@ async function preparePendingCleanup(
 }
 
 describe('backup transfer', () => {
+  it('deletes a demo backup with every part while leaving other backups intact', async () => {
+    const transport = new DemoTransport();
+    const store = new MemoryCheckpoints();
+    const first = await uploadBackup(new File(['abcdefgh'], 'first.txt'), transport, store, {
+      signal: signal(),
+      onProgress: noProgress,
+      chunkSize: 4,
+    });
+    const second = await uploadBackup(new File(['other'], 'second.txt'), transport, store, {
+      signal: signal(),
+      onProgress: noProgress,
+      chunkSize: 4,
+    });
+    const manifest = await transport.loadManifest(first, signal());
+
+    await transport.deleteBackup(first, signal());
+
+    expect(await transport.listBackups(signal())).toEqual([second]);
+    for (const part of manifest.parts) {
+      expect(await transport.hasPart(part, signal())).toBe(false);
+    }
+    expect(await transport.findBackup(second.id, signal())).toEqual(second);
+  });
+
   it('round-trips binary content across multiple parts and a fresh local index', async () => {
     const source = new File(
       [new Uint8Array([0, 255, 17, 1, 2, 3, 4, 0, 42, 99, 77])],

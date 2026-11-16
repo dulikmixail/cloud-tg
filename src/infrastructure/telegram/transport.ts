@@ -136,6 +136,9 @@ export class TelegramTransport implements BackupTransport {
 
   public async loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest> {
     const message = await this.getDocument(entry.messageId, signal);
+    if (parseCatalogCaption(message.text, message.id)?.id !== entry.id) {
+      throw new BackupError('INVALID_DATA', 'Описание копии изменено. Обновите список файлов.');
+    }
     const media = message.media;
     if (media?.type !== 'document' || (media.fileSize ?? Infinity) > MAX_MANIFEST_SIZE) {
       throw new BackupError('INVALID_DATA', 'Некорректный размер описания копии.');
@@ -152,6 +155,74 @@ export class TelegramTransport implements BackupTransport {
       throw new BackupError('INVALID_DATA', 'Описание копии не совпадает с записью в каталоге.');
     }
     return manifest;
+  }
+
+  public async deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void> {
+    const manifest = await this.loadManifest(entry, signal);
+    const client = this.scoped(signal);
+    const descriptionIds = new Set([entry.messageId]);
+    for await (const message of client.iterSearchMessages({
+      chatId: 'me',
+      query: `${MANIFEST_MARKER} ${entry.id}`,
+    })) {
+      assertNotAborted(signal);
+      const duplicate = parseCatalogCaption(message.text, message.id);
+      if (duplicate?.id !== entry.id || message.media?.type !== 'document') {
+        continue;
+      }
+      if (descriptionIds.has(duplicate.messageId)) {
+        continue;
+      }
+      const duplicateManifest = await this.loadManifest(duplicate, signal);
+      if (JSON.stringify(duplicateManifest.parts) !== JSON.stringify(manifest.parts)) {
+        throw new BackupError(
+          'CONFLICT',
+          'Найдены разные описания одной копии. Удаление отменено.',
+        );
+      }
+      descriptionIds.add(duplicate.messageId);
+    }
+    // A manifest is a user-editable Telegram document. Verify every referenced
+    // message before deleting anything, so it cannot point at unrelated messages.
+    for (let index = 0; index < manifest.parts.length; index += 100) {
+      const batch = manifest.parts.slice(index, index + 100);
+      const messages = await client.getMessages(
+        'me',
+        batch.map((part) => part.messageId),
+      );
+      for (const [offset, part] of batch.entries()) {
+        const message = messages[offset];
+        if (!message) {
+          continue;
+        }
+        const caption = parsePartCaption(message.text);
+        if (
+          caption?.uploadId !== manifest.id ||
+          caption.index !== part.index ||
+          caption.size !== part.size ||
+          caption.sha256 !== part.sha256 ||
+          message.media?.type !== 'document' ||
+          message.media.fileSize !== part.size
+        ) {
+          throw new BackupError(
+            'INVALID_DATA',
+            'Части копии не совпадают с описанием. Удаление отменено.',
+          );
+        }
+      }
+    }
+    for (let index = 0; index < manifest.parts.length; index += 100) {
+      assertNotAborted(signal);
+      await client.deleteMessagesById(
+        'me',
+        manifest.parts.slice(index, index + 100).map((part) => part.messageId),
+      );
+    }
+    const descriptions = [...descriptionIds];
+    for (let index = 0; index < descriptions.length; index += 100) {
+      assertNotAborted(signal);
+      await client.deleteMessagesById('me', descriptions.slice(index, index + 100));
+    }
   }
 
   public async *downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array> {

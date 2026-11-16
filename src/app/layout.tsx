@@ -14,7 +14,15 @@ export const viewport: Viewport = { width: 'device-width', initialScale: 1, them
 
 export default function RootLayout({ children }: { readonly children: ReactNode }): JSX.Element {
   return (
-    <html lang="ru">
+    <html lang="ru" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{var theme=localStorage.getItem('cloud-tg-theme');if(theme==='light'||theme==='dark')document.documentElement.dataset.theme=theme}catch{}",
+          }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );

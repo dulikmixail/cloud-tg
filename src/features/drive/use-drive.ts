@@ -31,6 +31,7 @@ export interface DriveActions {
   readonly upload: (files: readonly File[]) => void;
   readonly restore: (entry: CatalogEntry) => void;
   readonly exportManifest: (entry: CatalogEntry) => void;
+  readonly deleteBackups: (entries: readonly CatalogEntry[]) => void;
   readonly forgetCheckpoint: (id: string) => void;
   readonly pause: () => void;
   readonly dismissMessage: () => void;
@@ -276,6 +277,75 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
+  async function performDelete(entries: readonly CatalogEntry[]): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    let deleted = 0;
+    let failed = 0;
+    let firstError: unknown;
+    let cleanupFailed = 0;
+    try {
+      for (const entry of entries) {
+        if (controller.signal.aborted) {
+          break;
+        }
+        try {
+          await session.transport.deleteBackup(entry, controller.signal);
+          deleted += 1;
+          if (mounted.current) {
+            setState((current) => ({
+              ...current,
+              entries: current.entries.filter((item) => item.id !== entry.id),
+            }));
+          }
+          try {
+            await session.checkpoints.remove(entry.id);
+          } catch {
+            cleanupFailed += 1;
+          }
+        } catch (error) {
+          if (isAbort(error)) {
+            break;
+          }
+          failed += 1;
+          firstError ??= error;
+        }
+      }
+      if (failed > 0) {
+        await load(new AbortController().signal).catch(reportError);
+      }
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          notice:
+            deleted === 0
+              ? undefined
+              : deleted === 1 && entries.length === 1
+                ? `Копия «${entries[0]?.name ?? ''}» удалена.`
+                : `Удалено файлов: ${String(deleted)}.`,
+          error:
+            failed > 0
+              ? `Не удалось удалить файлов: ${String(failed)}. ${errorMessage(firstError)}`
+              : cleanupFailed > 0
+                ? 'Копии удалены, но локальный прогресс очистить не удалось.'
+                : undefined,
+        }));
+      }
+    } catch (error) {
+      reportError(error);
+      // Telegram may have deleted some messages before an error. Refresh the
+      // catalog so the UI reflects what remains and deletion can be retried.
+      await load(new AbortController().signal).catch(reportError);
+    } finally {
+      await finish(controller);
+    }
+  }
+
   return {
     state,
     refresh(): void {
@@ -296,6 +366,9 @@ export function useDrive(session: AppSession): DriveActions {
     },
     exportManifest(entry): void {
       performExport(entry).catch(reportError);
+    },
+    deleteBackups(entries): void {
+      performDelete(entries).catch(reportError);
     },
     forgetCheckpoint(id): void {
       if (activeOperation.current) {
