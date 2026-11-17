@@ -7,7 +7,7 @@ import type { AppSession } from '@/application/session';
 import { MEBIBYTE } from '@/domain/constants';
 import { isAbort } from '@/domain/errors';
 import type { CatalogEntry } from '@/domain/manifest';
-import type { Checkpoint, TransferProgress } from '@/domain/ports';
+import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
 import { uploadBackup } from '@/domain/upload';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
@@ -17,6 +17,9 @@ import { TransferSpeed } from './transfer-speed';
 export interface DriveState {
   readonly entries: readonly CatalogEntry[];
   readonly pending: readonly Checkpoint[];
+  readonly corrupt: CheckpointInspection['corrupt'];
+  readonly storageAvailable: boolean;
+  readonly checkpointWarning: string | undefined;
   readonly loading: boolean;
   readonly transferring: boolean;
   readonly progress: TransferProgress | undefined;
@@ -41,6 +44,9 @@ export function useDrive(session: AppSession): DriveActions {
   const [state, setState] = useState<DriveState>({
     entries: [],
     pending: [],
+    corrupt: [],
+    storageAvailable: true,
+    checkpointWarning: undefined,
     loading: true,
     transferring: false,
     progress: undefined,
@@ -71,12 +77,26 @@ export function useDrive(session: AppSession): DriveActions {
 
   const load = useCallback(
     async (signal: AbortSignal): Promise<void> => {
-      const [entries, pending] = await Promise.all([
+      const [catalog, checkpoints] = await Promise.allSettled([
         session.transport.listBackups(signal),
-        session.checkpoints.list(session.transport.accountId),
+        session.checkpoints.inspect(session.transport.accountId),
       ]);
       if (!signal.aborted && mounted.current) {
-        setState((current) => ({ ...current, entries, pending, loading: false }));
+        setState((current) => ({
+          ...current,
+          entries: catalog.status === 'fulfilled' ? catalog.value : current.entries,
+          pending: checkpoints.status === 'fulfilled' ? checkpoints.value.valid : [],
+          corrupt: checkpoints.status === 'fulfilled' ? checkpoints.value.corrupt : [],
+          storageAvailable: checkpoints.status === 'fulfilled',
+          checkpointWarning:
+            checkpoints.status === 'rejected'
+              ? 'Локальный прогресс недоступен. Новые загрузки остановлены; готовые копии можно восстановить.'
+              : checkpoints.value.corrupt.length > 0
+                ? `Найдено повреждённых записей прогресса: ${String(checkpoints.value.corrupt.length)}. Удалите их в разделе «Передачи».`
+                : undefined,
+          error: catalog.status === 'rejected' ? errorMessage(catalog.reason) : current.error,
+          loading: false,
+        }));
       }
     },
     [session],
@@ -163,8 +183,28 @@ export function useDrive(session: AppSession): DriveActions {
   async function finish(controller: AbortController): Promise<void> {
     try {
       if (mounted.current) {
-        const pending = await session.checkpoints.list(session.transport.accountId);
-        setState((current) => ({ ...current, pending }));
+        try {
+          const inspection = await session.checkpoints.inspect(session.transport.accountId);
+          setState((current) => ({
+            ...current,
+            pending: inspection.valid,
+            corrupt: inspection.corrupt,
+            storageAvailable: true,
+            checkpointWarning:
+              inspection.corrupt.length > 0
+                ? `Найдено повреждённых записей прогресса: ${String(inspection.corrupt.length)}. Удалите их в разделе «Передачи».`
+                : undefined,
+          }));
+        } catch {
+          setState((current) => ({
+            ...current,
+            pending: [],
+            corrupt: [],
+            storageAvailable: false,
+            checkpointWarning:
+              'Локальный прогресс недоступен. Новые загрузки остановлены; готовые копии можно восстановить.',
+          }));
+        }
       }
     } finally {
       if (activeOperation.current === controller) {
@@ -183,6 +223,10 @@ export function useDrive(session: AppSession): DriveActions {
   }
 
   async function performUpload(files: readonly File[]): Promise<void> {
+    if (!state.storageAvailable) {
+      reportError(new Error('Локальный прогресс недоступен. Загрузка остановлена.'));
+      return;
+    }
     const controller = begin();
     if (!controller) {
       return;

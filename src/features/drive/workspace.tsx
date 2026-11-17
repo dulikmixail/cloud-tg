@@ -108,7 +108,7 @@ export function Workspace({
       onConnect={onConnect}
       onLogout={onLogout}
       busy={busy || state.loading}
-      pendingCount={state.pending.length}
+      pendingCount={state.pending.length + state.corrupt.length}
       usedBytes={usedBytes}
     >
       <input
@@ -165,7 +165,7 @@ export function Workspace({
             type="button"
             className="button button-primary"
             onClick={chooseFiles}
-            disabled={busy || state.loading}
+            disabled={busy || state.loading || !state.storageAvailable}
           >
             <Plus size={18} aria-hidden="true" />
             Загрузить файлы
@@ -188,6 +188,11 @@ export function Workspace({
           </button>
         </div>
       )}
+      {state.checkpointWarning && (
+        <div className="message message-error" role="alert">
+          <span>{state.checkpointWarning}</span>
+        </div>
+      )}
       {state.progress && (
         <TransferCard
           progress={state.progress}
@@ -200,9 +205,10 @@ export function Workspace({
       ) : section === 'transfers' ? (
         <PendingUploads
           pending={state.pending}
+          corrupt={state.corrupt}
           onChoose={chooseFiles}
           onForget={drive.forgetCheckpoint}
-          busy={busy}
+          busy={busy || !state.storageAvailable}
         />
       ) : (
         <>
@@ -248,7 +254,7 @@ export function Workspace({
             type="button"
             className={dragging ? 'dropzone dragging' : 'dropzone'}
             onClick={chooseFiles}
-            disabled={busy || state.loading}
+            disabled={busy || state.loading || !state.storageAvailable}
             onDragOver={(event) => {
               event.preventDefault();
               setDragging(true);
@@ -259,7 +265,7 @@ export function Workspace({
             onDrop={(event) => {
               event.preventDefault();
               setDragging(false);
-              if (!busy && !state.loading) {
+              if (!busy && !state.loading && state.storageAvailable) {
                 drive.upload(Array.from(event.dataTransfer.files));
               }
             }}
@@ -417,12 +423,13 @@ export function Workspace({
               </span>
             </div>
           </section>
-          {state.pending.length > 0 && (
+          {state.pending.length + state.corrupt.length > 0 && (
             <PendingUploads
               pending={state.pending}
+              corrupt={state.corrupt}
               onChoose={chooseFiles}
               onForget={drive.forgetCheckpoint}
-              busy={busy}
+              busy={busy || !state.storageAvailable}
             />
           )}
         </>

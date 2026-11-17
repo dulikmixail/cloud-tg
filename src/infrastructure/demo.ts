@@ -4,6 +4,7 @@ import { metadataFromManifest, parseManifest } from '@/domain/manifest';
 import type {
   BackupTransport,
   Checkpoint,
+  CheckpointInspection,
   CheckpointStore,
   FindPartRequest,
   UploadPartRequest,
@@ -17,6 +18,10 @@ export class MemoryCheckpoints implements CheckpointStore {
     return Promise.resolve(
       [...this.records.values()].filter((item) => item.accountId === accountId),
     );
+  }
+
+  public async inspect(accountId: string): Promise<CheckpointInspection> {
+    return { valid: await this.list(accountId), corrupt: [] };
   }
 
   public put(checkpoint: Checkpoint): Promise<void> {

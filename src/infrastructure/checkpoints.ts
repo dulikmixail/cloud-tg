@@ -2,7 +2,7 @@ import type { DBSchema, IDBPDatabase } from 'idb';
 import { openDB } from 'idb';
 
 import { BackupError } from '@/domain/errors';
-import type { Checkpoint, CheckpointStore } from '@/domain/ports';
+import type { Checkpoint, CheckpointInspection, CheckpointStore } from '@/domain/ports';
 import { checkpointSchema } from '@/domain/ports';
 
 interface BackupDatabase extends DBSchema {
@@ -31,10 +31,28 @@ export class IndexedDbCheckpoints implements CheckpointStore {
   }
 
   public async list(accountId: string): Promise<readonly Checkpoint[]> {
+    return (await this.inspect(accountId)).valid;
+  }
+
+  public async inspect(accountId: string): Promise<CheckpointInspection> {
     try {
       const database = await this.open();
-      const records = await database.getAllFromIndex('uploads', 'accountId', accountId);
-      return records.map((record) => checkpointSchema.parse(record));
+      const valid: Checkpoint[] = [];
+      const corrupt: Array<{ id: string }> = [];
+      let cursor = await database
+        .transaction('uploads')
+        .store.index('accountId')
+        .openCursor(accountId);
+      while (cursor) {
+        const result = checkpointSchema.safeParse(cursor.value);
+        if (result.success && result.data.id === cursor.primaryKey) {
+          valid.push(result.data);
+        } else {
+          corrupt.push({ id: cursor.primaryKey });
+        }
+        cursor = await cursor.continue();
+      }
+      return { valid, corrupt };
     } catch {
       throw new BackupError('STORAGE', 'Не удалось прочитать незавершённые загрузки из браузера.');
     }

@@ -37,8 +37,14 @@ export const checkpointSchema = z
 
 export type Checkpoint = z.infer<typeof checkpointSchema>;
 
+export interface CheckpointInspection {
+  readonly valid: readonly Checkpoint[];
+  readonly corrupt: ReadonlyArray<{ readonly id: string }>;
+}
+
 export interface CheckpointStore {
   list(accountId: string): Promise<readonly Checkpoint[]>;
+  inspect(accountId: string): Promise<CheckpointInspection>;
   put(checkpoint: Checkpoint): Promise<void>;
   remove(id: string): Promise<void>;
 }
