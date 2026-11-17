@@ -1397,6 +1397,47 @@
     border-color: light-dark(#d6ebdf, #2d5d41);
   }
 
+  .browser-readiness {
+    margin-bottom: 20px;
+    padding: 15px 18px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .browser-readiness h2 {
+    margin: 0 0 10px;
+    font-size: 13px;
+  }
+
+  .browser-readiness ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .browser-readiness li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: light-dark(#456d58, #a9c6b7);
+    font-size: 11px;
+  }
+
+  .browser-readiness li.capability-failed {
+    color: light-dark(#a65656, #cea1a1);
+  }
+
+  .browser-readiness p {
+    margin: 9px 0 0;
+    color: light-dark(#5e708b, #aab5c5);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
   .transfer-card {
     display: flex;
     align-items: center;

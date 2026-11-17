@@ -6,18 +6,22 @@ import { useState } from 'react';
 import { About } from '@/components/about';
 import type { Section } from '@/components/app-shell';
 import { Shell } from '@/components/app-shell';
+import { BrowserReadiness } from '@/components/browser-readiness';
 import { Hero } from '@/components/hero';
+import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities';
 
 export function Welcome({
   onConnect,
   onDemo,
   error,
   busy = false,
+  capabilities,
 }: {
   readonly onConnect: () => void;
   readonly onDemo: () => void;
   readonly error?: string;
   readonly busy?: boolean;
+  readonly capabilities: BrowserCapabilities | undefined;
 }): JSX.Element {
   const [section, setSection] = useState<Section>('files');
   return (
@@ -50,6 +54,7 @@ export function Welcome({
               Открываем пространство…
             </p>
           )}
+          <BrowserReadiness capabilities={capabilities} />
           <Hero onConnect={onConnect} onDemo={onDemo} busy={busy} />
           <div className="feature-strip">
             <article>

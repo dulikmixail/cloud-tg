@@ -18,12 +18,16 @@ import type { AppSession } from '@/application/session';
 import { About } from '@/components/about';
 import type { Section } from '@/components/app-shell';
 import { Shell } from '@/components/app-shell';
+import { BrowserReadiness } from '@/components/browser-readiness';
 import { DeleteDialog } from '@/components/delete-dialog';
 import { FileTable } from '@/components/file-table';
 import { formatBytes } from '@/components/format';
 import { PendingUploads } from '@/components/pending-uploads';
 import { TransferCard } from '@/components/transfer-card';
+import { UploadLimitDialog } from '@/components/upload-limit-dialog';
+import { MEMORY_DOWNLOAD_LIMIT } from '@/domain/constants';
 import type { CatalogEntry } from '@/domain/manifest';
+import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities';
 
 import type { Filter } from './file-filter';
 import { matchesFilter } from './file-filter';
@@ -34,6 +38,7 @@ interface WorkspaceProps {
   readonly onConnect: () => void;
   readonly onLogout: () => void;
   readonly sessionBusy?: boolean;
+  readonly capabilities: BrowserCapabilities | undefined;
 }
 
 export function Workspace({
@@ -41,6 +46,7 @@ export function Workspace({
   onConnect,
   onLogout,
   sessionBusy = false,
+  capabilities,
 }: WorkspaceProps): JSX.Element {
   const drive = useDrive(session);
   const { state } = drive;
@@ -49,12 +55,20 @@ export function Workspace({
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState('newest');
   const [dragging, setDragging] = useState(false);
+  const [pendingUploadFiles, setPendingUploadFiles] = useState<readonly File[] | undefined>();
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [deleteTargets, setDeleteTargets] = useState<readonly CatalogEntry[] | undefined>(
     undefined,
   );
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = state.transferring || sessionBusy;
+  const browserReady = Boolean(
+    capabilities?.secureContext &&
+    capabilities.webCrypto &&
+    capabilities.webLocks &&
+    capabilities.indexedDB,
+  );
+  const canUpload = state.storageAvailable && (session.mode === 'demo' || browserReady);
   const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
   const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
   const entries = state.entries
@@ -100,6 +114,20 @@ export function Workspace({
     fileInput.current?.click();
   }
 
+  function submitFiles(files: readonly File[]): void {
+    if (!canUpload || files.length === 0) {
+      return;
+    }
+    if (session.mode === 'telegram' && !capabilities?.streamingSave) {
+      const oversized = files.filter((file) => file.size > MEMORY_DOWNLOAD_LIMIT);
+      if (oversized.length > 0) {
+        setPendingUploadFiles(files);
+        return;
+      }
+    }
+    drive.upload(files);
+  }
+
   return (
     <Shell
       session={session}
@@ -122,7 +150,7 @@ export function Workspace({
           const files = Array.from(event.currentTarget.files ?? []);
           event.currentTarget.value = '';
           if (files.length > 0) {
-            drive.upload(files);
+            submitFiles(files);
           }
         }}
       />
@@ -165,7 +193,7 @@ export function Workspace({
             type="button"
             className="button button-primary"
             onClick={chooseFiles}
-            disabled={busy || state.loading || !state.storageAvailable}
+            disabled={busy || state.loading || !canUpload}
           >
             <Plus size={18} aria-hidden="true" />
             Загрузить файлы
@@ -193,6 +221,7 @@ export function Workspace({
           <span>{state.checkpointWarning}</span>
         </div>
       )}
+      <BrowserReadiness capabilities={capabilities} />
       {state.progress && (
         <TransferCard
           progress={state.progress}
@@ -208,7 +237,7 @@ export function Workspace({
           corrupt={state.corrupt}
           onChoose={chooseFiles}
           onForget={drive.forgetCheckpoint}
-          busy={busy || !state.storageAvailable}
+          busy={busy || !canUpload}
         />
       ) : (
         <>
@@ -254,7 +283,7 @@ export function Workspace({
             type="button"
             className={dragging ? 'dropzone dragging' : 'dropzone'}
             onClick={chooseFiles}
-            disabled={busy || state.loading || !state.storageAvailable}
+            disabled={busy || state.loading || !canUpload}
             onDragOver={(event) => {
               event.preventDefault();
               setDragging(true);
@@ -265,8 +294,8 @@ export function Workspace({
             onDrop={(event) => {
               event.preventDefault();
               setDragging(false);
-              if (!busy && !state.loading && state.storageAvailable) {
-                drive.upload(Array.from(event.dataTransfer.files));
+              if (!busy && !state.loading && canUpload) {
+                submitFiles(Array.from(event.dataTransfer.files));
               }
             }}
           >
@@ -429,7 +458,7 @@ export function Workspace({
               corrupt={state.corrupt}
               onChoose={chooseFiles}
               onForget={drive.forgetCheckpoint}
-              busy={busy || !state.storageAvailable}
+              busy={busy || !canUpload}
             />
           )}
         </>
@@ -443,6 +472,19 @@ export function Workspace({
           onConfirm={() => {
             drive.deleteBackups(deleteTargets);
             setDeleteTargets(undefined);
+          }}
+        />
+      )}
+      {pendingUploadFiles && (
+        <UploadLimitDialog
+          files={pendingUploadFiles.filter((file) => file.size > MEMORY_DOWNLOAD_LIMIT)}
+          onCancel={() => {
+            setPendingUploadFiles(undefined);
+          }}
+          onContinue={() => {
+            const files = pendingUploadFiles;
+            setPendingUploadFiles(undefined);
+            drive.upload(files);
           }}
         />
       )}

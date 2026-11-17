@@ -1,5 +1,40 @@
 import { expect, test } from '@playwright/test';
 
+test('shows browser capabilities before connecting or transferring', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true });
+  });
+  await page.goto('/');
+  const readiness = page.getByRole('region', { name: 'Возможности браузера' });
+  await expect(readiness).toContainText('HTTPS или localhost: готово');
+  await expect(readiness).toContainText('Web Crypto: готово');
+  await expect(readiness).toContainText('Web Locks: готово');
+  await expect(readiness).toContainText('IndexedDB: чтение и запись: готово');
+  await expect(readiness).toContainText('Сохранение на диск: через память, до 128 МиБ');
+
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await expect(readiness).toContainText('Сохранение на диск: через память, до 128 МиБ');
+});
+
+test('reports an IndexedDB write failure before connecting', async ({ page }) => {
+  await page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    Object.defineProperty(indexedDB, 'open', {
+      configurable: true,
+      value(name: string, version?: number) {
+        if (name.startsWith('cloud-tg-browser-check-')) {
+          throw new Error('storage unavailable');
+        }
+        return open(name, version);
+      },
+    });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('region', { name: 'Возможности браузера' })).toContainText(
+    'IndexedDB: чтение и запись: недоступно',
+  );
+});
+
 test('follows the system theme and persists a manual choice', async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => {
