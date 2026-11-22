@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 import { MAX_CHUNK_SIZE, MAX_PARTS } from './constants';
+import type { FolderCatalogEntry, FolderManifest } from './folder-manifest';
 import type { CatalogEntry, Manifest, Part } from './manifest';
-import { partSchema } from './manifest';
+import { folderFileOriginSchema, partSchema } from './manifest';
 
 export const checkpointSchema = z
   .strictObject({
@@ -16,6 +17,7 @@ export const checkpointSchema = z
     chunkSize: z.number().int().positive().max(MAX_CHUNK_SIZE),
     createdAt: z.iso.datetime(),
     parts: z.array(partSchema).max(MAX_PARTS).readonly(),
+    folder: folderFileOriginSchema.optional(),
   })
   .superRefine((checkpoint, ctx) => {
     const count = Math.ceil(checkpoint.size / checkpoint.chunkSize);
@@ -66,9 +68,14 @@ export interface FindPartRequest {
   readonly signal: AbortSignal;
 }
 
+export interface BackupReference {
+  readonly backup: CatalogEntry;
+  readonly parts: readonly Part[];
+}
+
 export interface BackupTransport {
   readonly accountId: string;
-  listBackups(signal: AbortSignal): Promise<readonly CatalogEntry[]>;
+  listBackups(signal: AbortSignal, folderId?: string): Promise<readonly CatalogEntry[]>;
   findBackup(uploadId: string, signal: AbortSignal): Promise<CatalogEntry | undefined>;
   uploadPart(request: UploadPartRequest): Promise<Part>;
   findPart(request: FindPartRequest): Promise<Part | undefined>;
@@ -77,6 +84,13 @@ export interface BackupTransport {
   loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest>;
   deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void>;
   downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array>;
+  listFolders(signal: AbortSignal): Promise<readonly FolderCatalogEntry[]>;
+  loadFolderManifest(entry: FolderCatalogEntry, signal: AbortSignal): Promise<FolderManifest>;
+  commitFolder(manifest: FolderManifest, signal: AbortSignal): Promise<FolderCatalogEntry>;
+  availableBackups(
+    references: readonly BackupReference[],
+    signal: AbortSignal,
+  ): Promise<ReadonlySet<number>>;
 }
 
 /** close commits the file; abort must discard any unverified partial output. */

@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { MAX_CHUNK_SIZE, MAX_MANIFEST_SIZE, MAX_PARTS } from './constants';
 import { BackupError } from './errors';
 
-const byteSize = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const messageId = z.number().int().positive().max(2_147_483_647);
+export const byteSize = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const messageIdSchema = z.number().int().positive().max(2_147_483_647);
+export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 export const fileNameSchema = z
   .string()
   .min(1)
@@ -14,6 +15,10 @@ export const fileNameSchema = z
     'Unsafe file name',
   );
 
+export const folderFileOriginSchema = z
+  .strictObject({ id: z.uuid(), key: sha256Schema })
+  .readonly();
+
 export const partSchema = z
   .strictObject({
     index: z
@@ -22,8 +27,8 @@ export const partSchema = z
       .nonnegative()
       .max(MAX_PARTS - 1),
     size: byteSize.positive().max(MAX_CHUNK_SIZE),
-    messageId,
-    sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    messageId: messageIdSchema,
+    sha256: sha256Schema,
   })
   .readonly();
 
@@ -34,6 +39,7 @@ export const metadataSchema = z
     size: byteSize,
     createdAt: z.iso.datetime(),
     partCount: z.number().int().nonnegative().max(MAX_PARTS),
+    folder: folderFileOriginSchema.optional(),
   })
   .readonly();
 
@@ -49,6 +55,7 @@ export const manifestSchema = z
     createdAt: z.iso.datetime(),
     chunkSize: z.number().int().positive().max(MAX_CHUNK_SIZE),
     parts: z.array(partSchema).max(MAX_PARTS).readonly(),
+    folder: folderFileOriginSchema.optional(),
   })
   .superRefine((manifest, ctx) => {
     const expectedCount = Math.ceil(manifest.size / manifest.chunkSize);
@@ -70,12 +77,16 @@ export const manifestSchema = z
   })
   .readonly();
 
-export const catalogEntrySchema = metadataSchema.unwrap().extend({ messageId }).readonly();
+export const catalogEntrySchema = metadataSchema
+  .unwrap()
+  .extend({ messageId: messageIdSchema })
+  .readonly();
 
 export type Part = z.infer<typeof partSchema>;
 export type Metadata = z.infer<typeof metadataSchema>;
 export type Manifest = z.infer<typeof manifestSchema>;
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
+export type FolderFileOrigin = z.infer<typeof folderFileOriginSchema>;
 
 export function parseManifest(text: string): Manifest {
   if (new TextEncoder().encode(text).byteLength > MAX_MANIFEST_SIZE) {
@@ -95,5 +106,6 @@ export function metadataFromManifest(manifest: Manifest): Metadata {
     size: manifest.size,
     createdAt: manifest.createdAt,
     partCount: manifest.parts.length,
+    ...(manifest.folder ? { folder: manifest.folder } : {}),
   });
 }

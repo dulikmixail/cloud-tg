@@ -10,12 +10,16 @@ export function PendingUploads({
   pending,
   corrupt,
   onChoose,
+  onChooseFolder,
+  canChooseFolder,
   onForget,
   busy,
 }: {
   readonly pending: readonly Checkpoint[];
   readonly corrupt: CheckpointInspection['corrupt'];
   readonly onChoose: () => void;
+  readonly onChooseFolder: () => void;
+  readonly canChooseFolder: boolean;
   readonly onForget: (id: string) => void;
   readonly busy: boolean;
 }): JSX.Element {
@@ -44,10 +48,10 @@ export function PendingUploads({
             <button
               type="button"
               className="button button-secondary button-small"
-              disabled={busy}
-              onClick={onChoose}
+              disabled={busy || (Boolean(item.folder) && !canChooseFolder)}
+              onClick={item.folder ? onChooseFolder : onChoose}
             >
-              Выбрать исходный файл
+              {item.folder ? 'Выбрать папку' : 'Выбрать исходный файл'}
             </button>
             <button
               type="button"
@@ -84,8 +88,8 @@ export function PendingUploads({
       ))}
       {pending.length > 0 && (
         <p className="pending-hint">
-          Выберите тот же файл. Уже отправленные части будут проверены и использованы повторно.
-          Прогресс хранится в этом браузере.
+          Выберите тот же файл или папку. Уже отправленные части будут проверены и использованы
+          повторно. Прогресс хранится в этом браузере.
         </p>
       )}
     </section>

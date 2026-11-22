@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
-import { MANIFEST_MARKER, PART_MARKER } from '@/domain/constants';
+import { FOLDER_MARKER, MANIFEST_MARKER, PART_MARKER } from '@/domain/constants';
 import { BackupError } from '@/domain/errors';
+import type { FolderCatalogEntry, FolderMetadata } from '@/domain/folder-manifest';
+import { folderCatalogEntrySchema, folderMetadataSchema } from '@/domain/folder-manifest';
 import type { CatalogEntry, Metadata } from '@/domain/manifest';
 import { catalogEntrySchema, metadataSchema, partSchema } from '@/domain/manifest';
 
@@ -26,6 +28,25 @@ export function manifestCaption(metadata: Metadata): string {
 
 export function partCaption(part: PartCaption): string {
   return caption(PART_MARKER, partCaptionSchema.parse(part));
+}
+
+export function folderCaption(metadata: FolderMetadata): string {
+  return caption(FOLDER_MARKER, folderMetadataSchema.parse(metadata));
+}
+
+export function parseFolderCaption(
+  text: string,
+  messageId: number,
+): FolderCatalogEntry | undefined {
+  if (!text.startsWith(`${FOLDER_MARKER}\n`)) {
+    return undefined;
+  }
+  try {
+    const metadata = folderMetadataSchema.parse(JSON.parse(text.slice(FOLDER_MARKER.length + 1)));
+    return folderCatalogEntrySchema.parse({ ...metadata, messageId });
+  } catch {
+    return undefined;
+  }
 }
 
 export function parseCatalogCaption(text: string, messageId: number): CatalogEntry | undefined {

@@ -23,6 +23,7 @@ describe('browser capability check', () => {
       isSecureContext: true,
       location: { protocol: 'https:', hostname: 'example.com' },
       showSaveFilePicker: vi.fn(),
+      showDirectoryPicker: vi.fn(),
     });
     vi.stubGlobal('navigator', { locks: { request: vi.fn() } });
     expect(await checkBrowserCapabilities()).toEqual({
@@ -31,6 +32,7 @@ describe('browser capability check', () => {
       webLocks: true,
       indexedDB: true,
       streamingSave: true,
+      directoryPicker: true,
     });
 
     vi.stubGlobal('window', {
@@ -42,6 +44,7 @@ describe('browser capability check', () => {
       secureContext: false,
       webLocks: false,
       streamingSave: false,
+      directoryPicker: false,
     });
 
     vi.stubGlobal('window', {

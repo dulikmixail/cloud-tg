@@ -3,6 +3,10 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 
 import { assertNotAborted } from './errors';
 
+export function hashText(text: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(text)));
+}
+
 export async function hashBlob(blob: Blob, signal: AbortSignal): Promise<string> {
   const hash = sha256.create();
   const reader = blob.stream().getReader();

@@ -89,6 +89,7 @@ export function FileTable({
   onExport,
   onDelete,
 }: FileTableProps): JSX.Element {
+  const deletable = entries.filter((entry) => !entry.folder);
   return (
     <div className="table-scroll">
       <table className="file-table">
@@ -100,9 +101,9 @@ export function FileTable({
                   type="checkbox"
                   aria-label="Выбрать все видимые файлы"
                   checked={
-                    entries.length > 0 && entries.every((entry) => selectedIds.has(entry.id))
+                    deletable.length > 0 && deletable.every((entry) => selectedIds.has(entry.id))
                   }
-                  disabled={busy}
+                  disabled={busy || deletable.length === 0}
                   onChange={onToggleAll}
                 />
                 Название
@@ -128,7 +129,7 @@ export function FileTable({
                     type="checkbox"
                     aria-label={`Выбрать ${entry.name}`}
                     checked={selectedIds.has(entry.id)}
-                    disabled={busy}
+                    disabled={busy || Boolean(entry.folder)}
                     onChange={() => {
                       onToggleSelected(entry.id);
                     }}
@@ -137,6 +138,7 @@ export function FileTable({
                   <div>
                     <strong title={entry.name}>{entry.name}</strong>
                     <span>
+                      {entry.folder ? 'Бэкап папки · ' : ''}
                       {entry.partCount === 1 ? '1 часть' : `${String(entry.partCount)} частей`}
                     </span>
                   </div>
@@ -180,8 +182,8 @@ export function FileTable({
                     type="button"
                     className="icon-button delete-action"
                     aria-label={`Удалить ${entry.name}`}
-                    title="Удалить копию"
-                    disabled={busy}
+                    title={entry.folder ? 'Файл входит в бэкап папки' : 'Удалить копию'}
+                    disabled={busy || Boolean(entry.folder)}
                     onClick={() => {
                       onDelete(entry);
                     }}

@@ -1,13 +1,39 @@
 import type { Message, TelegramClient } from '@mtcute/web';
 import { InputMedia } from '@mtcute/web';
 
-import { MANIFEST_MARKER, MAX_MANIFEST_SIZE, MEBIBYTE, PART_MARKER } from '@/domain/constants';
+import {
+  FOLDER_MARKER,
+  MANIFEST_MARKER,
+  MAX_FOLDER_MANIFEST_SIZE,
+  MAX_MANIFEST_SIZE,
+  MEBIBYTE,
+  PART_MARKER,
+} from '@/domain/constants';
 import { assertNotAborted, BackupError } from '@/domain/errors';
+import type { FolderCatalogEntry, FolderManifest } from '@/domain/folder-manifest';
+import {
+  folderMetadata,
+  isNewerFolderEntry,
+  parseFolderManifest,
+  serializeFolderManifest,
+} from '@/domain/folder-manifest';
 import type { CatalogEntry, Manifest, Part } from '@/domain/manifest';
 import { metadataFromManifest, parseManifest } from '@/domain/manifest';
-import type { BackupTransport, FindPartRequest, UploadPartRequest } from '@/domain/ports';
+import type {
+  BackupReference,
+  BackupTransport,
+  FindPartRequest,
+  UploadPartRequest,
+} from '@/domain/ports';
 
-import { manifestCaption, parseCatalogCaption, parsePartCaption, partCaption } from './captions';
+import {
+  folderCaption,
+  manifestCaption,
+  parseCatalogCaption,
+  parseFolderCaption,
+  parsePartCaption,
+  partCaption,
+} from './captions';
 
 export class TelegramTransport implements BackupTransport {
   public constructor(
@@ -24,19 +50,131 @@ export class TelegramTransport implements BackupTransport {
     });
   }
 
-  public async listBackups(signal: AbortSignal): Promise<readonly CatalogEntry[]> {
+  public async listBackups(
+    signal: AbortSignal,
+    folderId?: string,
+  ): Promise<readonly CatalogEntry[]> {
     const entries = new Map<string, CatalogEntry>();
     for await (const message of this.scoped(signal).iterSearchMessages({
       chatId: 'me',
-      query: MANIFEST_MARKER,
+      query: folderId ? `${MANIFEST_MARKER} ${folderId}` : MANIFEST_MARKER,
     })) {
       assertNotAborted(signal);
       const entry = parseCatalogCaption(message.text, message.id);
-      if (entry && message.media?.type === 'document' && !entries.has(entry.id)) {
+      if (
+        entry &&
+        (!folderId || entry.folder?.id === folderId) &&
+        message.media?.type === 'document' &&
+        !entries.has(entry.id)
+      ) {
         entries.set(entry.id, entry);
       }
     }
     return [...entries.values()].toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public async listFolders(signal: AbortSignal): Promise<readonly FolderCatalogEntry[]> {
+    const folders = new Map<string, FolderCatalogEntry>();
+    for await (const message of this.scoped(signal).iterSearchMessages({
+      chatId: 'me',
+      query: FOLDER_MARKER,
+    })) {
+      assertNotAborted(signal);
+      const entry = parseFolderCaption(message.text, message.id);
+      if (!entry || message.media?.type !== 'document') {
+        continue;
+      }
+      const current = folders.get(entry.id);
+      if (!current || isNewerFolderEntry(entry, current)) {
+        folders.set(entry.id, entry);
+      }
+    }
+    return [...folders.values()].toSorted((a, b) => b.messageId - a.messageId);
+  }
+
+  public async commitFolder(
+    manifest: FolderManifest,
+    signal: AbortSignal,
+  ): Promise<FolderCatalogEntry> {
+    const client = this.scoped(signal);
+    const metadata = folderMetadata(manifest);
+    const caption = folderCaption(metadata);
+    const document = new File(
+      [serializeFolderManifest(manifest)],
+      `${manifest.id}.folder.cloudtg.json`,
+      { type: 'application/json' },
+    );
+    const uploaded = await client.uploadFile({ file: document, abortSignal: signal });
+    assertNotAborted(signal);
+    const message = await client.sendMedia('me', InputMedia.document(uploaded), { caption });
+    return { ...metadata, messageId: message.id };
+  }
+
+  public async loadFolderManifest(
+    entry: FolderCatalogEntry,
+    signal: AbortSignal,
+  ): Promise<FolderManifest> {
+    const message = await this.getDocument(entry.messageId, signal);
+    const metadata = parseFolderCaption(message.text, message.id);
+    const media = message.media;
+    if (
+      metadata?.id !== entry.id ||
+      metadata.messageId !== entry.messageId ||
+      metadata.name !== entry.name ||
+      metadata.createdAt !== entry.createdAt ||
+      metadata.fileCount !== entry.fileCount ||
+      media?.type !== 'document' ||
+      (media.fileSize ?? Infinity) > MAX_FOLDER_MANIFEST_SIZE
+    ) {
+      throw new BackupError('INVALID_DATA', 'Описание папки изменено. Выберите копию снова.');
+    }
+    const bytes = await this.scoped(signal).downloadAsBuffer(media, { abortSignal: signal });
+    return parseFolderManifest(new TextDecoder().decode(bytes), entry);
+  }
+
+  public async availableBackups(
+    references: readonly BackupReference[],
+    signal: AbortSignal,
+  ): Promise<ReadonlySet<number>> {
+    const expected = new Map<number, { readonly caption: string; readonly size?: number }>();
+    for (const { backup, parts } of references) {
+      const { messageId, ...metadata } = backup;
+      expected.set(messageId, { caption: manifestCaption(metadata) });
+      for (const { messageId: partMessageId, ...part } of parts) {
+        expected.set(partMessageId, {
+          caption: partCaption({ ...part, uploadId: backup.id }),
+          size: part.size,
+        });
+      }
+    }
+    const ids = [...expected.keys()];
+    const present = new Set<number>();
+    for (let index = 0; index < ids.length; index += 100) {
+      const messages = await this.scoped(signal).getMessages('me', ids.slice(index, index + 100));
+      for (const message of messages) {
+        if (message?.media?.type !== 'document') {
+          continue;
+        }
+        const reference = expected.get(message.id);
+        if (
+          reference?.caption === message.text &&
+          (reference.size === undefined
+            ? (message.media.fileSize ?? Infinity) <= MAX_MANIFEST_SIZE
+            : message.media.fileSize === reference.size)
+        ) {
+          present.add(message.id);
+        }
+      }
+    }
+    assertNotAborted(signal);
+    return new Set(
+      references
+        .filter(
+          ({ backup, parts }) =>
+            present.has(backup.messageId) && parts.every((part) => present.has(part.messageId)),
+        )
+        .map(({ backup }) => backup.messageId),
+    );
   }
 
   public async findBackup(
@@ -125,18 +263,24 @@ export class TelegramTransport implements BackupTransport {
     if (document.size > MAX_MANIFEST_SIZE) {
       throw new BackupError('LIMIT', 'Слишком большое описание копии.');
     }
+    const metadata = metadataFromManifest(manifest);
+    const caption = manifestCaption(metadata);
     const uploaded = await client.uploadFile({ file: document, abortSignal: signal });
     assertNotAborted(signal);
-    const metadata = metadataFromManifest(manifest);
     const message = await client.sendMedia('me', InputMedia.document(uploaded), {
-      caption: manifestCaption(metadata),
+      caption,
     });
     return { ...metadata, messageId: message.id };
   }
 
   public async loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest> {
     const message = await this.getDocument(entry.messageId, signal);
-    if (parseCatalogCaption(message.text, message.id)?.id !== entry.id) {
+    const metadata = parseCatalogCaption(message.text, message.id);
+    if (
+      metadata?.id !== entry.id ||
+      metadata.folder?.id !== entry.folder?.id ||
+      metadata.folder?.key !== entry.folder?.key
+    ) {
       throw new BackupError('INVALID_DATA', 'Описание копии изменено. Обновите список файлов.');
     }
     const media = message.media;
@@ -150,7 +294,9 @@ export class TelegramTransport implements BackupTransport {
       manifest.size !== entry.size ||
       manifest.name !== entry.name ||
       manifest.createdAt !== entry.createdAt ||
-      manifest.parts.length !== entry.partCount
+      manifest.parts.length !== entry.partCount ||
+      manifest.folder?.id !== entry.folder?.id ||
+      manifest.folder?.key !== entry.folder?.key
     ) {
       throw new BackupError('INVALID_DATA', 'Описание копии не совпадает с записью в каталоге.');
     }
@@ -159,6 +305,12 @@ export class TelegramTransport implements BackupTransport {
 
   public async deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void> {
     const manifest = await this.loadManifest(entry, signal);
+    if (manifest.folder) {
+      throw new BackupError(
+        'CONFLICT',
+        'Файл входит в бэкап папки. Его отдельное удаление недоступно.',
+      );
+    }
     const client = this.scoped(signal);
     const descriptionIds = new Set([entry.messageId]);
     for await (const message of client.iterSearchMessages({

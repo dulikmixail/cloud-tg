@@ -31,6 +31,7 @@ import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities'
 
 import type { Filter } from './file-filter';
 import { matchesFilter } from './file-filter';
+import { FolderBackupPanel, FolderBackupStatus } from './folder-backup-panel';
 import { useDrive } from './use-drive';
 
 interface WorkspaceProps {
@@ -69,6 +70,7 @@ export function Workspace({
     capabilities.indexedDB,
   );
   const canUpload = state.storageAvailable && (session.mode === 'demo' || browserReady);
+  const canChooseFolder = canUpload && capabilities?.directoryPicker === true;
   const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
   const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
   const entries = state.entries
@@ -84,7 +86,9 @@ export function Workspace({
           ? b.size - a.size
           : b.createdAt.localeCompare(a.createdAt),
     );
-  const selectedEntries = state.entries.filter((entry) => selectedIds.has(entry.id));
+  const selectedEntries = state.entries.filter(
+    (entry) => !entry.folder && selectedIds.has(entry.id),
+  );
 
   function toggleSelected(id: string): void {
     setSelectedIds((current) => {
@@ -99,12 +103,13 @@ export function Workspace({
   }
 
   function toggleAllVisible(): void {
+    const deletable = entries.filter((entry) => !entry.folder);
     setSelectedIds((current) => {
       const next = new Set(current);
-      if (entries.every((entry) => next.has(entry.id))) {
-        entries.forEach((entry) => next.delete(entry.id));
+      if (deletable.every((entry) => next.has(entry.id))) {
+        deletable.forEach((entry) => next.delete(entry.id));
       } else {
-        entries.forEach((entry) => next.add(entry.id));
+        deletable.forEach((entry) => next.add(entry.id));
       }
       return next;
     });
@@ -112,6 +117,11 @@ export function Workspace({
 
   function chooseFiles(): void {
     fileInput.current?.click();
+  }
+
+  function chooseFolder(): void {
+    setSection('files');
+    drive.chooseFolder();
   }
 
   function submitFiles(files: readonly File[]): void {
@@ -222,6 +232,9 @@ export function Workspace({
         </div>
       )}
       <BrowserReadiness capabilities={capabilities} />
+      {state.folderProgress && (
+        <FolderBackupStatus progress={state.folderProgress} onPause={drive.pause} />
+      )}
       {state.progress && (
         <TransferCard
           progress={state.progress}
@@ -236,6 +249,8 @@ export function Workspace({
           pending={state.pending}
           corrupt={state.corrupt}
           onChoose={chooseFiles}
+          onChooseFolder={chooseFolder}
+          canChooseFolder={canChooseFolder}
           onForget={drive.forgetCheckpoint}
           busy={busy || !canUpload}
         />
@@ -315,6 +330,15 @@ export function Workspace({
               <ShieldCheck size={15} aria-hidden="true" />
             </span>
           </button>
+          <FolderBackupPanel
+            selection={state.folderSelection}
+            supported={capabilities?.directoryPicker === true}
+            busy={busy || state.loading || !canChooseFolder}
+            demo={session.mode === 'demo'}
+            onChoose={chooseFolder}
+            onSelect={drive.selectFolderTarget}
+            onSave={drive.saveFolder}
+          />
           <section className="files-panel">
             <div className="files-toolbar">
               <div className="section-heading">
@@ -457,6 +481,8 @@ export function Workspace({
               pending={state.pending}
               corrupt={state.corrupt}
               onChoose={chooseFiles}
+              onChooseFolder={chooseFolder}
+              canChooseFolder={canChooseFolder}
               onForget={drive.forgetCheckpoint}
               busy={busy || !canUpload}
             />

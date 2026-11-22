@@ -6,6 +6,7 @@ export interface BrowserCapabilities {
   readonly webLocks: boolean;
   readonly indexedDB: boolean;
   readonly streamingSave: boolean;
+  readonly directoryPicker: boolean;
 }
 
 export async function probeIndexedDB(): Promise<boolean> {
@@ -44,6 +45,7 @@ export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
     typeof browserCrypto.randomUUID === 'function';
   const webLocks = 'locks' in navigator && typeof navigator.locks.request === 'function';
   const streamingSave = typeof window.showSaveFilePicker === 'function';
+  const directoryPicker = typeof window.showDirectoryPicker === 'function';
   const indexedDB = await probeIndexedDB();
-  return { secureContext, webCrypto, webLocks, indexedDB, streamingSave };
+  return { secureContext, webCrypto, webLocks, indexedDB, streamingSave, directoryPicker };
 }

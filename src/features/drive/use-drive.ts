@@ -5,14 +5,26 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from '@/application/error-message';
 import type { AppSession } from '@/application/session';
 import { MEBIBYTE } from '@/domain/constants';
-import { isAbort } from '@/domain/errors';
+import { assertNotAborted, isAbort } from '@/domain/errors';
+import type { FolderBackupProgress, FolderTarget } from '@/domain/folder-backup';
+import { backupFolder } from '@/domain/folder-backup';
+import type { FolderCatalogEntry } from '@/domain/folder-manifest';
 import type { CatalogEntry } from '@/domain/manifest';
 import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
 import { uploadBackup } from '@/domain/upload';
+import { chooseDirectory, scanDirectory } from '@/infrastructure/directory';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
 
 import { TransferSpeed } from './transfer-speed';
+
+export const NEW_FOLDER = 'new';
+
+export interface FolderSelection {
+  readonly directory: FileSystemDirectoryHandle;
+  readonly targets: readonly FolderTarget[];
+  readonly targetId: string;
+}
 
 export interface DriveState {
   readonly entries: readonly CatalogEntry[];
@@ -23,6 +35,8 @@ export interface DriveState {
   readonly loading: boolean;
   readonly transferring: boolean;
   readonly progress: TransferProgress | undefined;
+  readonly folderProgress: FolderBackupProgress | undefined;
+  readonly folderSelection: FolderSelection | undefined;
   readonly bytesPerSecond: number | undefined;
   readonly error: string | undefined;
   readonly notice: string | undefined;
@@ -32,6 +46,9 @@ export interface DriveActions {
   readonly state: DriveState;
   readonly refresh: () => void;
   readonly upload: (files: readonly File[]) => void;
+  readonly chooseFolder: () => void;
+  readonly selectFolderTarget: (id: string) => void;
+  readonly saveFolder: () => void;
   readonly restore: (entry: CatalogEntry) => void;
   readonly exportManifest: (entry: CatalogEntry) => void;
   readonly deleteBackups: (entries: readonly CatalogEntry[]) => void;
@@ -50,6 +67,8 @@ export function useDrive(session: AppSession): DriveActions {
     loading: true,
     transferring: false,
     progress: undefined,
+    folderProgress: undefined,
+    folderSelection: undefined,
     bytesPerSecond: undefined,
     error: undefined,
     notice: undefined,
@@ -216,9 +235,143 @@ export function useDrive(session: AppSession): DriveActions {
           ...current,
           transferring: false,
           progress: undefined,
+          folderProgress: undefined,
           bytesPerSecond: undefined,
         }));
       }
+    }
+  }
+
+  function addFiles(entries: readonly CatalogEntry[]): void {
+    if (mounted.current && entries.length > 0) {
+      const ids = new Set(entries.map((entry) => entry.id));
+      setState((current) => ({
+        ...current,
+        entries: [...entries, ...current.entries.filter((entry) => !ids.has(entry.id))],
+      }));
+    }
+  }
+
+  async function performChooseFolder(): Promise<void> {
+    if (!state.storageAvailable || state.loading) {
+      return;
+    }
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    try {
+      const directory = await chooseDirectory();
+      if (!directory || controller.signal.aborted) {
+        return;
+      }
+      const entries = await session.transport.listFolders(controller.signal);
+      const targets = entries.map((latest) => ({ id: latest.id, name: latest.name, latest }));
+      assertNotAborted(controller.signal);
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          folderSelection: { directory, targets, targetId: targets.length === 0 ? NEW_FOLDER : '' },
+        }));
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      await finish(controller);
+    }
+  }
+
+  async function performFolderBackup(): Promise<void> {
+    const selection = state.folderSelection;
+    if (!selection || !state.storageAvailable || state.loading) {
+      return;
+    }
+    const target =
+      selection.targetId === NEW_FOLDER
+        ? { id: crypto.randomUUID(), name: selection.directory.name }
+        : selection.targets.find((item) => item.id === selection.targetId);
+    if (!target) {
+      return;
+    }
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    const { signal } = controller;
+    function setFolderProgress(folderProgress: FolderBackupProgress): void {
+      transferSpeed.current.reset();
+      lastProgress.current = undefined;
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          folderProgress,
+          progress: undefined,
+          bytesPerSecond: undefined,
+        }));
+      }
+    }
+    // Keep the ID for a retry even when Telegram's search has not indexed a new draft yet.
+    function rememberTarget(folder: FolderTarget): void {
+      if (mounted.current) {
+        setState((current) => {
+          if (!current.folderSelection) {
+            return current;
+          }
+          return {
+            ...current,
+            folderSelection: {
+              ...current.folderSelection,
+              targets: [
+                folder,
+                ...current.folderSelection.targets.filter((item) => item.id !== folder.id),
+              ],
+              targetId: folder.id,
+            },
+          };
+        });
+      }
+    }
+    rememberTarget(target);
+    setFolderProgress({ stage: 'scanning', uploaded: 0, reused: 0 });
+    const added: CatalogEntry[] = [];
+    try {
+      const source = await scanDirectory(selection.directory, signal);
+      assertNotAborted(signal);
+      const result = await backupFolder(source, target, session.transport, session.checkpoints, {
+        signal,
+        knownBackups: state.entries,
+        ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE, maxFileSize: 32 * MEBIBYTE } : {}),
+        onFolder(latest: FolderCatalogEntry) {
+          rememberTarget({ id: latest.id, name: latest.name, latest });
+        },
+        onFile(entry) {
+          added.push(entry);
+        },
+        onProgress: setFolderProgress,
+        onTransferProgress: updateProgress,
+      });
+      if (mounted.current) {
+        const status = result.saved ? 'Копия папки сохранена.' : 'Копия папки актуальна.';
+        setState((current) => ({
+          ...current,
+          notice: `${status} Загружено файлов: ${String(result.uploaded)}. Уже были в копии: ${String(result.reused)}.`,
+        }));
+      }
+    } catch (error) {
+      if (mounted.current) {
+        if (signal.aborted || isAbort(error)) {
+          setState((current) => ({
+            ...current,
+            notice:
+              'Копирование папки приостановлено. Чтобы продолжить, запустите ту же копию снова.',
+          }));
+        } else {
+          reportError(error);
+        }
+      }
+    } finally {
+      addFiles(added.toReversed());
+      await finish(controller);
     }
   }
 
@@ -243,12 +396,7 @@ export function useDrive(session: AppSession): DriveActions {
           ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE } : {}),
         });
         count += 1;
-        if (mounted.current) {
-          setState((current) => ({
-            ...current,
-            entries: [entry, ...current.entries.filter((item) => item.id !== entry.id)],
-          }));
-        }
+        addFiles([entry]);
       }
       if (mounted.current) {
         setState((current) => ({
@@ -404,6 +552,22 @@ export function useDrive(session: AppSession): DriveActions {
     },
     upload(files): void {
       performUpload(files).catch(reportError);
+    },
+    chooseFolder(): void {
+      performChooseFolder().catch(reportError);
+    },
+    selectFolderTarget(targetId): void {
+      if (activeOperation.current) {
+        return;
+      }
+      setState((current) =>
+        current.folderSelection
+          ? { ...current, folderSelection: { ...current.folderSelection, targetId } }
+          : current,
+      );
+    },
+    saveFolder(): void {
+      performFolderBackup().catch(reportError);
     },
     restore(entry): void {
       performRestore(entry).catch(reportError);

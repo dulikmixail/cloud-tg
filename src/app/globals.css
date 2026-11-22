@@ -1056,6 +1056,73 @@
     font-size: 11px;
   }
 
+  .folder-backup {
+    display: grid;
+    gap: 13px;
+    margin-top: 16px;
+    padding: 16px 18px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    font-size: 13px;
+  }
+
+  .folder-backup-header,
+  .folder-backup-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .folder-backup-form {
+    align-items: end;
+    justify-content: start;
+    padding-top: 13px;
+    border-top: 1px solid var(--line);
+  }
+
+  .folder-backup-source,
+  .folder-backup-destination {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .folder-backup-source {
+    flex: 0 1 180px;
+  }
+
+  .folder-backup-destination {
+    flex: 1 1 220px;
+  }
+
+  .folder-backup-destination select {
+    width: 100%;
+    min-width: 0;
+    padding: 7px 9px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font: inherit;
+  }
+
+  .folder-backup-source strong,
+  .folder-progress-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .folder-progress-path {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
   .files-panel {
     margin-top: 27px;
     overflow: hidden;

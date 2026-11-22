@@ -2,7 +2,7 @@ import { planChunks } from './chunks';
 import { DEFAULT_CHUNK_SIZE } from './constants';
 import { assertNotAborted, BackupError } from './errors';
 import { fingerprintFile, hashBlob } from './hashing';
-import type { CatalogEntry } from './manifest';
+import type { CatalogEntry, FolderFileOrigin, Manifest } from './manifest';
 import { fileNameSchema, manifestSchema } from './manifest';
 import type { BackupTransport, CheckpointStore, TransferProgress } from './ports';
 import { checkpointSchema } from './ports';
@@ -11,6 +11,7 @@ export interface UploadOptions {
   readonly signal: AbortSignal;
   readonly onProgress: (progress: TransferProgress) => void;
   readonly chunkSize?: number;
+  readonly folder?: FolderFileOrigin;
 }
 
 export async function uploadBackup(
@@ -19,11 +20,22 @@ export async function uploadBackup(
   store: CheckpointStore,
   options: UploadOptions,
 ): Promise<CatalogEntry> {
-  const { signal, onProgress } = options;
+  return (await uploadBackupWithManifest(file, transport, store, options)).entry;
+}
+
+export async function uploadBackupWithManifest(
+  file: File,
+  transport: BackupTransport,
+  store: CheckpointStore,
+  options: UploadOptions,
+): Promise<{ readonly entry: CatalogEntry; readonly manifest: Manifest }> {
+  const { signal, onProgress, folder } = options;
   assertNotAborted(signal);
-  const fingerprint = await fingerprintFile(file, signal);
+  const fingerprint = folder?.key ?? (await fingerprintFile(file, signal));
   const pending = await store.list(transport.accountId);
-  const previous = pending.find((item) => item.fingerprint === fingerprint);
+  const previous = pending.find(
+    (item) => item.fingerprint === fingerprint && item.folder?.id === folder?.id,
+  );
   let checkpoint =
     previous ??
     checkpointSchema.parse({
@@ -37,6 +49,7 @@ export async function uploadBackup(
       chunkSize: options.chunkSize ?? DEFAULT_CHUNK_SIZE,
       createdAt: new Date().toISOString(),
       parts: [],
+      ...(folder ? { folder } : {}),
     });
   const ranges = planChunks(file.size, checkpoint.chunkSize);
   // Validate even empty files and file names before making any cloud writes.
@@ -54,7 +67,9 @@ export async function uploadBackup(
         manifest.id !== checkpoint.id ||
         manifest.id !== committed.id ||
         manifest.name !== file.name ||
-        manifest.size !== file.size
+        manifest.size !== file.size ||
+        manifest.folder?.id !== folder?.id ||
+        manifest.folder?.key !== folder?.key
       ) {
         throw new BackupError(
           'INVALID_DATA',
@@ -80,9 +95,21 @@ export async function uploadBackup(
           );
         }
       }
+      if (folder) {
+        const available = await transport.availableBackups(
+          [{ backup: committed, parts: manifest.parts }],
+          signal,
+        );
+        if (!available.has(committed.messageId)) {
+          throw new BackupError(
+            'MISSING_PART',
+            'Часть незавершённой копии удалена из Telegram. Забудьте её прогресс в разделе «Передачи» и запустите бэкап снова.',
+          );
+        }
+      }
       assertNotAborted(signal);
       await store.remove(checkpoint.id);
-      return committed;
+      return { entry: committed, manifest };
     }
   }
 
@@ -171,6 +198,7 @@ export async function uploadBackup(
     createdAt: checkpoint.createdAt,
     chunkSize: checkpoint.chunkSize,
     parts: checkpoint.parts,
+    ...(folder ? { folder } : {}),
   });
   onProgress({
     stage: 'committing',
@@ -182,5 +210,5 @@ export async function uploadBackup(
   });
   const entry = await transport.commitBackup(manifest, signal);
   await store.remove(checkpoint.id);
-  return entry;
+  return { entry, manifest };
 }

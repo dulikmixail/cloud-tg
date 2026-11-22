@@ -1,0 +1,137 @@
+import { FolderClosed, Pause } from 'lucide-react';
+import type { JSX } from 'react';
+
+import { formatDate } from '@/components/format';
+import type { FolderBackupProgress } from '@/domain/folder-backup';
+
+import type { FolderSelection } from './use-drive';
+import { NEW_FOLDER } from './use-drive';
+
+interface FolderBackupPanelProps {
+  readonly selection: FolderSelection | undefined;
+  readonly supported: boolean;
+  readonly busy: boolean;
+  readonly demo: boolean;
+  readonly onChoose: () => void;
+  readonly onSelect: (id: string) => void;
+  readonly onSave: () => void;
+}
+
+export function FolderBackupPanel({
+  selection,
+  supported,
+  busy,
+  demo,
+  onChoose,
+  onSelect,
+  onSave,
+}: FolderBackupPanelProps): JSX.Element {
+  const destination = selection?.targets.find((target) => target.id === selection.targetId);
+  return (
+    <section className="folder-backup" aria-labelledby="folder-backup-title">
+      <div className="folder-backup-header">
+        <div className="section-heading">
+          <FolderClosed size={19} aria-hidden="true" />
+          <h2 id="folder-backup-title">Резервная копия папки</h2>
+        </div>
+        <button
+          type="button"
+          className="button button-secondary button-small"
+          onClick={onChoose}
+          disabled={busy || !supported}
+        >
+          Выбрать папку
+        </button>
+      </div>
+      {!supported && <p className="muted">Выбор папки доступен в Chrome и Edge на компьютере.</p>}
+      {selection && (
+        <div className="folder-backup-form">
+          <p className="folder-backup-source">
+            <span className="muted">Папка на диске</span>
+            <strong title={selection.directory.name}>{selection.directory.name}</strong>
+          </p>
+          {selection.targets.length > 0 && (
+            <label className="folder-backup-destination">
+              <span className="muted">{demo ? 'Копия в деморежиме' : 'Копия в Telegram'}</span>
+              <select
+                value={selection.targetId}
+                onChange={(event) => {
+                  onSelect(event.currentTarget.value);
+                }}
+                disabled={busy}
+              >
+                <option value="" disabled>
+                  Выберите копию
+                </option>
+                <option value={NEW_FOLDER}>Новая резервная копия</option>
+                {selection.targets.map(({ id, name, latest }) => (
+                  <option key={id} value={id}>
+                    {name} · {id.slice(0, 8)} ·{' '}
+                    {latest && latest.fileCount !== null
+                      ? `${formatDate(latest.createdAt)}, файлов: ${String(latest.fileCount)}`
+                      : 'первый бэкап не завершён'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            className="button button-primary button-small"
+            onClick={onSave}
+            disabled={busy || !selection.targetId}
+          >
+            {destination?.latest && destination.latest.fileCount !== null
+              ? 'Обновить копию'
+              : 'Сохранить папку'}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function FolderBackupStatus({
+  progress,
+  onPause,
+}: {
+  readonly progress: FolderBackupProgress;
+  readonly onPause: () => void;
+}): JSX.Element {
+  const labels: Record<FolderBackupProgress['stage'], string> = {
+    scanning: 'Читаем список файлов и подпапок',
+    saving: 'Проверяем и сохраняем файлы',
+    committing: 'Сохраняем структуру папки',
+  };
+  return (
+    <section className="transfer-card" aria-label="Копирование папки">
+      <div className="transfer-icon">
+        <FolderClosed aria-hidden="true" />
+      </div>
+      <div className="transfer-details">
+        <div className="transfer-title">
+          <strong>{labels[progress.stage]}</strong>
+        </div>
+        {progress.path && <p className="folder-progress-path">{progress.path}</p>}
+        {progress.total !== undefined && (
+          <div className="transfer-meta">
+            <span>
+              Обработано {progress.uploaded + progress.reused} из {progress.total}
+            </span>
+            <span>
+              Загружено {progress.uploaded} · Уже было {progress.reused}
+            </span>
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        className="icon-button"
+        onClick={onPause}
+        aria-label="Приостановить бэкап папки"
+      >
+        <Pause size={18} aria-hidden="true" />
+      </button>
+    </section>
+  );
+}

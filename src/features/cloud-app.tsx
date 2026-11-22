@@ -31,6 +31,7 @@ export function CloudApp(): JSX.Element {
             webLocks: false,
             indexedDB: false,
             streamingSave: false,
+            directoryPicker: false,
           });
         }
       });

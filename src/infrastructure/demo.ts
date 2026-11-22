@@ -1,7 +1,15 @@
 import { assertNotAborted, BackupError } from '@/domain/errors';
+import type { FolderCatalogEntry, FolderManifest } from '@/domain/folder-manifest';
+import {
+  folderMetadata,
+  isNewerFolderEntry,
+  parseFolderManifest,
+  serializeFolderManifest,
+} from '@/domain/folder-manifest';
 import type { CatalogEntry, Manifest, Part } from '@/domain/manifest';
 import { metadataFromManifest, parseManifest } from '@/domain/manifest';
 import type {
+  BackupReference,
   BackupTransport,
   Checkpoint,
   CheckpointInspection,
@@ -49,10 +57,70 @@ export class DemoTransport implements BackupTransport {
     string,
     { readonly entry: CatalogEntry; readonly json: string }
   >();
+  private readonly folders = new Map<
+    number,
+    { readonly entry: FolderCatalogEntry; readonly json: string }
+  >();
 
-  public listBackups(signal: AbortSignal): Promise<readonly CatalogEntry[]> {
+  public listBackups(signal: AbortSignal, folderId?: string): Promise<readonly CatalogEntry[]> {
     assertNotAborted(signal);
-    return Promise.resolve([...this.backups.values()].map((item) => item.entry).reverse());
+    return Promise.resolve(
+      [...this.backups.values()]
+        .map((item) => item.entry)
+        .filter((entry) => !folderId || entry.folder?.id === folderId)
+        .reverse(),
+    );
+  }
+
+  public listFolders(signal: AbortSignal): Promise<readonly FolderCatalogEntry[]> {
+    assertNotAborted(signal);
+    const latest = new Map<string, FolderCatalogEntry>();
+    for (const { entry } of this.folders.values()) {
+      const current = latest.get(entry.id);
+      if (!current || isNewerFolderEntry(entry, current)) {
+        latest.set(entry.id, entry);
+      }
+    }
+    return Promise.resolve([...latest.values()].toSorted((a, b) => b.messageId - a.messageId));
+  }
+
+  public commitFolder(manifest: FolderManifest, signal: AbortSignal): Promise<FolderCatalogEntry> {
+    assertNotAborted(signal);
+    const json = serializeFolderManifest(manifest);
+    const entry = { ...folderMetadata(manifest), messageId: this.nextMessageId++ };
+    this.folders.set(entry.messageId, { entry, json });
+    return Promise.resolve(entry);
+  }
+
+  public loadFolderManifest(
+    entry: FolderCatalogEntry,
+    signal: AbortSignal,
+  ): Promise<FolderManifest> {
+    assertNotAborted(signal);
+    const folder = this.folders.get(entry.messageId);
+    if (!folder) {
+      throw new BackupError('MISSING_PART', 'Описание папки не найдено.');
+    }
+    return Promise.resolve(parseFolderManifest(folder.json, entry));
+  }
+
+  public async availableBackups(
+    references: readonly BackupReference[],
+    signal: AbortSignal,
+  ): Promise<ReadonlySet<number>> {
+    const available = new Set<number>();
+    for (const { backup, parts } of references) {
+      assertNotAborted(signal);
+      if (this.backups.get(backup.id)?.entry.messageId !== backup.messageId) {
+        continue;
+      }
+      const present = await Promise.all(parts.map((part) => this.hasPart(part, signal)));
+      if (present.every(Boolean)) {
+        available.add(backup.messageId);
+      }
+    }
+    assertNotAborted(signal);
+    return available;
   }
 
   public findBackup(uploadId: string, signal: AbortSignal): Promise<CatalogEntry | undefined> {
@@ -116,6 +184,12 @@ export class DemoTransport implements BackupTransport {
     const backup = this.backups.get(entry.id);
     if (backup?.entry.messageId !== entry.messageId) {
       throw new BackupError('INVALID_DATA', 'Копия не найдена. Обновите список файлов.');
+    }
+    if (backup.entry.folder) {
+      throw new BackupError(
+        'CONFLICT',
+        'Файл входит в бэкап папки. Его отдельное удаление недоступно.',
+      );
     }
     for (const part of parseManifest(backup.json).parts) {
       this.parts.delete(part.messageId);
