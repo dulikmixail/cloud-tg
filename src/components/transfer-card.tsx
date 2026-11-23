@@ -8,7 +8,7 @@ import { formatBytes } from './format';
 interface TransferCardProps {
   readonly progress: TransferProgress;
   readonly bytesPerSecond: number | undefined;
-  readonly onPause: () => void;
+  readonly onPause?: (() => void) | undefined;
 }
 
 export function TransferCard({
@@ -65,14 +65,16 @@ export function TransferCard({
           </span>
         </div>
       </div>
-      <button
-        type="button"
-        className="icon-button"
-        onClick={onPause}
-        aria-label="Приостановить передачу"
-      >
-        <Pause size={18} aria-hidden="true" />
-      </button>
+      {onPause && (
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onPause}
+          aria-label="Приостановить передачу"
+        >
+          <Pause size={18} aria-hidden="true" />
+        </button>
+      )}
     </section>
   );
 }

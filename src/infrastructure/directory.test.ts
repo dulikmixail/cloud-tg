@@ -30,7 +30,8 @@ describe('local folder picker', () => {
     vi.stubGlobal('window', { showDirectoryPicker: picker });
     await expect(chooseDirectory()).resolves.toBe(root);
     expect(picker).toHaveBeenCalledWith({ id: 'cloud-tg-backup-folder', mode: 'read' });
-    await expect(chooseDirectory()).resolves.toBeUndefined();
+    await expect(chooseDirectory('readwrite')).resolves.toBeUndefined();
+    expect(picker).toHaveBeenLastCalledWith({ id: 'cloud-tg-restore-folder', mode: 'readwrite' });
   });
 
   it('keeps relative paths and reads file content only when requested', async () => {

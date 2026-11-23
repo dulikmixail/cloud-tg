@@ -9,12 +9,15 @@ import { assertNotAborted, isAbort } from '@/domain/errors';
 import type { FolderBackupProgress, FolderTarget } from '@/domain/folder-backup';
 import { backupFolder } from '@/domain/folder-backup';
 import type { FolderCatalogEntry } from '@/domain/folder-manifest';
+import type { FolderRestoreProgress, FolderRestoreSummary } from '@/domain/folder-restore';
+import { restoreFolder } from '@/domain/folder-restore';
 import type { CatalogEntry } from '@/domain/manifest';
 import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
 import { uploadBackup } from '@/domain/upload';
 import { chooseDirectory, scanDirectory } from '@/infrastructure/directory';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
+import { folderDestination } from '@/infrastructure/folder-destination';
 
 import { TransferSpeed } from './transfer-speed';
 
@@ -24,6 +27,19 @@ export interface FolderSelection {
   readonly directory: FileSystemDirectoryHandle;
   readonly targets: readonly FolderTarget[];
   readonly targetId: string;
+}
+
+export interface FolderCatalog {
+  readonly entries: readonly FolderCatalogEntry[];
+  readonly loading: boolean;
+  readonly error: string | undefined;
+}
+
+export interface FolderRestoreReport {
+  readonly name: string;
+  readonly destination: string;
+  readonly status: 'finished' | 'stopped';
+  readonly summary: FolderRestoreSummary;
 }
 
 export interface DriveState {
@@ -37,6 +53,9 @@ export interface DriveState {
   readonly progress: TransferProgress | undefined;
   readonly folderProgress: FolderBackupProgress | undefined;
   readonly folderSelection: FolderSelection | undefined;
+  readonly folderCatalog: FolderCatalog;
+  readonly folderRestoreProgress: FolderRestoreProgress | 'loading' | undefined;
+  readonly folderRestoreReport: FolderRestoreReport | undefined;
   readonly bytesPerSecond: number | undefined;
   readonly error: string | undefined;
   readonly notice: string | undefined;
@@ -45,10 +64,12 @@ export interface DriveState {
 export interface DriveActions {
   readonly state: DriveState;
   readonly refresh: () => void;
+  readonly refreshFolders: () => void;
   readonly upload: (files: readonly File[]) => void;
   readonly chooseFolder: () => void;
   readonly selectFolderTarget: (id: string) => void;
   readonly saveFolder: () => void;
+  readonly restoreFolder: (entry: FolderCatalogEntry) => void;
   readonly restore: (entry: CatalogEntry) => void;
   readonly exportManifest: (entry: CatalogEntry) => void;
   readonly deleteBackups: (entries: readonly CatalogEntry[]) => void;
@@ -69,6 +90,9 @@ export function useDrive(session: AppSession): DriveActions {
     progress: undefined,
     folderProgress: undefined,
     folderSelection: undefined,
+    folderCatalog: { entries: [], loading: true, error: undefined },
+    folderRestoreProgress: undefined,
+    folderRestoreReport: undefined,
     bytesPerSecond: undefined,
     error: undefined,
     notice: undefined,
@@ -121,6 +145,28 @@ export function useDrive(session: AppSession): DriveActions {
     [session],
   );
 
+  const loadFolders = useCallback(
+    async (signal: AbortSignal): Promise<void> => {
+      try {
+        const entries = await session.transport.listFolders(signal);
+        if (!signal.aborted && mounted.current) {
+          setState((current) => ({
+            ...current,
+            folderCatalog: { entries, loading: false, error: undefined },
+          }));
+        }
+      } catch (error) {
+        if (!signal.aborted && mounted.current) {
+          setState((current) => ({
+            ...current,
+            folderCatalog: { ...current.folderCatalog, loading: false, error: errorMessage(error) },
+          }));
+        }
+      }
+    },
+    [session],
+  );
+
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
@@ -131,12 +177,13 @@ export function useDrive(session: AppSession): DriveActions {
       reportError(error);
       setState((current) => ({ ...current, loading: false }));
     });
+    loadFolders(controller.signal).catch(reportError);
     return (): void => {
       mounted.current = false;
       controller.abort();
       activeOperation.current?.abort();
     };
-  }, [load, reportError]);
+  }, [load, loadFolders, reportError]);
 
   useEffect(() => {
     if (!state.transferring) {
@@ -177,6 +224,23 @@ export function useDrive(session: AppSession): DriveActions {
           current.progress?.stage === progress.stage && current.progress.name === progress.name
             ? current.bytesPerSecond
             : undefined,
+      }));
+    }
+  }
+
+  function updateFolderProgress(
+    activity:
+      | { readonly folderProgress: FolderBackupProgress }
+      | { readonly folderRestoreProgress: FolderRestoreProgress | 'loading' },
+  ): void {
+    transferSpeed.current.reset();
+    lastProgress.current = undefined;
+    if (mounted.current) {
+      setState((current) => ({
+        ...current,
+        ...activity,
+        progress: undefined,
+        bytesPerSecond: undefined,
       }));
     }
   }
@@ -236,6 +300,7 @@ export function useDrive(session: AppSession): DriveActions {
           transferring: false,
           progress: undefined,
           folderProgress: undefined,
+          folderRestoreProgress: undefined,
           bytesPerSecond: undefined,
         }));
       }
@@ -253,7 +318,7 @@ export function useDrive(session: AppSession): DriveActions {
   }
 
   async function performChooseFolder(): Promise<void> {
-    if (!state.storageAvailable || state.loading) {
+    if (!state.storageAvailable || state.loading || state.folderCatalog.loading) {
       return;
     }
     const controller = begin();
@@ -271,6 +336,7 @@ export function useDrive(session: AppSession): DriveActions {
       if (mounted.current) {
         setState((current) => ({
           ...current,
+          folderCatalog: { entries, loading: false, error: undefined },
           folderSelection: { directory, targets, targetId: targets.length === 0 ? NEW_FOLDER : '' },
         }));
       }
@@ -283,7 +349,7 @@ export function useDrive(session: AppSession): DriveActions {
 
   async function performFolderBackup(): Promise<void> {
     const selection = state.folderSelection;
-    if (!selection || !state.storageAvailable || state.loading) {
+    if (!selection || !state.storageAvailable || state.loading || state.folderCatalog.loading) {
       return;
     }
     const target =
@@ -298,18 +364,6 @@ export function useDrive(session: AppSession): DriveActions {
       return;
     }
     const { signal } = controller;
-    function setFolderProgress(folderProgress: FolderBackupProgress): void {
-      transferSpeed.current.reset();
-      lastProgress.current = undefined;
-      if (mounted.current) {
-        setState((current) => ({
-          ...current,
-          folderProgress,
-          progress: undefined,
-          bytesPerSecond: undefined,
-        }));
-      }
-    }
     // Keep the ID for a retry even when Telegram's search has not indexed a new draft yet.
     function rememberTarget(folder: FolderTarget): void {
       if (mounted.current) {
@@ -319,6 +373,15 @@ export function useDrive(session: AppSession): DriveActions {
           }
           return {
             ...current,
+            folderCatalog: folder.latest
+              ? {
+                  ...current.folderCatalog,
+                  entries: [
+                    folder.latest,
+                    ...current.folderCatalog.entries.filter((entry) => entry.id !== folder.id),
+                  ],
+                }
+              : current.folderCatalog,
             folderSelection: {
               ...current.folderSelection,
               targets: [
@@ -332,7 +395,7 @@ export function useDrive(session: AppSession): DriveActions {
       }
     }
     rememberTarget(target);
-    setFolderProgress({ stage: 'scanning', uploaded: 0, reused: 0 });
+    updateFolderProgress({ folderProgress: { stage: 'scanning', uploaded: 0, reused: 0 } });
     const added: CatalogEntry[] = [];
     try {
       const source = await scanDirectory(selection.directory, signal);
@@ -347,7 +410,9 @@ export function useDrive(session: AppSession): DriveActions {
         onFile(entry) {
           added.push(entry);
         },
-        onProgress: setFolderProgress,
+        onProgress(folderProgress) {
+          updateFolderProgress({ folderProgress });
+        },
         onTransferProgress: updateProgress,
       });
       if (mounted.current) {
@@ -371,6 +436,77 @@ export function useDrive(session: AppSession): DriveActions {
       }
     } finally {
       addFiles(added.toReversed());
+      await finish(controller);
+    }
+  }
+
+  async function performFolderRestore(entry: FolderCatalogEntry): Promise<void> {
+    if (entry.fileCount === null || state.folderCatalog.loading) {
+      return;
+    }
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    const { signal } = controller;
+    function reportFailure(error: unknown): void {
+      if (!mounted.current) {
+        return;
+      }
+      if (signal.aborted || isAbort(error)) {
+        setState((current) => ({
+          ...current,
+          notice:
+            'Восстановление приостановлено. Для продолжения выберите ту же копию и папку назначения.',
+        }));
+      } else {
+        reportError(error);
+      }
+    }
+
+    try {
+      const directory = await chooseDirectory('readwrite');
+      if (!directory) {
+        return;
+      }
+      assertNotAborted(signal);
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          folderRestoreProgress: 'loading',
+          folderRestoreReport: undefined,
+        }));
+      }
+      const manifest = await session.transport.loadFolderManifest(entry, signal);
+      const result = await restoreFolder(
+        manifest,
+        session.transport,
+        folderDestination(directory),
+        {
+          signal,
+          onProgress(folderRestoreProgress) {
+            updateFolderProgress({ folderRestoreProgress });
+          },
+          onTransferProgress: updateProgress,
+        },
+      );
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          folderRestoreReport: {
+            name: manifest.name,
+            destination: directory.name,
+            status: result.status,
+            summary: result,
+          },
+        }));
+      }
+      if (result.status === 'stopped') {
+        reportFailure(result.error);
+      }
+    } catch (error) {
+      reportFailure(error);
+    } finally {
       await finish(controller);
     }
   }
@@ -550,6 +686,16 @@ export function useDrive(session: AppSession): DriveActions {
         setState((current) => ({ ...current, loading: false }));
       });
     },
+    refreshFolders(): void {
+      if (activeOperation.current || state.folderCatalog.loading) {
+        return;
+      }
+      setState((current) => ({
+        ...current,
+        folderCatalog: { ...current.folderCatalog, loading: true, error: undefined },
+      }));
+      loadFolders(new AbortController().signal).catch(reportError);
+    },
     upload(files): void {
       performUpload(files).catch(reportError);
     },
@@ -568,6 +714,9 @@ export function useDrive(session: AppSession): DriveActions {
     },
     saveFolder(): void {
       performFolderBackup().catch(reportError);
+    },
+    restoreFolder(entry): void {
+      performFolderRestore(entry).catch(reportError);
     },
     restore(entry): void {
       performRestore(entry).catch(reportError);

@@ -12,8 +12,10 @@ export async function restoreBackup(
   options: {
     readonly signal: AbortSignal;
     readonly onProgress: (progress: TransferProgress) => void;
+    readonly expectedSha256?: string;
   },
 ): Promise<void> {
+  const fileHash = options.expectedSha256 === undefined ? undefined : sha256.create();
   let completedBytes = 0;
   try {
     for (const part of manifest.parts) {
@@ -35,6 +37,7 @@ export async function restoreBackup(
           throw new BackupError('INVALID_DATA', 'Размер части превышает указанный в описании.');
         }
         hash.update(bytes);
+        fileHash?.update(bytes);
         await sink.write(bytes);
         options.onProgress({
           stage: 'downloading',
@@ -56,6 +59,9 @@ export async function restoreBackup(
     assertNotAborted(options.signal);
     if (completedBytes !== manifest.size) {
       throw new BackupError('INVALID_DATA', 'Не совпадает итоговый размер резервной копии.');
+    }
+    if (fileHash && bytesToHex(fileHash.digest()) !== options.expectedSha256) {
+      throw new BackupError('CHECKSUM', 'SHA-256 файла не совпадает с манифестом папки.');
     }
     await sink.close();
   } catch (error) {

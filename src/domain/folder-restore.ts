@@ -1,0 +1,135 @@
+import { assertNotAborted, BackupError } from './errors';
+import type { FolderManifest } from './folder-manifest';
+import { parentDirectoryPath } from './folder-manifest';
+import { hashBlob } from './hashing';
+import type { BackupTransport, DownloadSink, TransferProgress } from './ports';
+import { restoreBackup } from './restore';
+
+export interface FolderDestination {
+  /** Returns false when a local file occupies the directory path. */
+  createDirectory(path: string): Promise<boolean>;
+  readFile(path: string): Promise<File | 'directory' | undefined>;
+  /** Opens a new file. An occupied path is a conflict. */
+  openFile(path: string, signal: AbortSignal): Promise<DownloadSink>;
+}
+
+export interface FolderRestoreProgress {
+  readonly stage: 'directories' | 'files';
+  readonly path: string;
+  readonly completed: number;
+  readonly total: number;
+}
+
+interface RestoreIssue {
+  readonly path: string;
+  readonly kind: 'conflict' | 'error';
+  readonly message: string;
+}
+
+export interface FolderRestoreSummary {
+  readonly restored: number;
+  readonly unchanged: number;
+  readonly issues: readonly RestoreIssue[];
+}
+
+type FolderRestoreResult = FolderRestoreSummary &
+  ({ readonly status: 'finished' } | { readonly status: 'stopped'; readonly error: unknown });
+
+interface FolderRestoreOptions {
+  readonly signal: AbortSignal;
+  readonly onProgress: (progress: FolderRestoreProgress) => void;
+  readonly onTransferProgress: (progress: TransferProgress) => void;
+}
+
+export async function restoreFolder(
+  manifest: FolderManifest,
+  transport: BackupTransport,
+  destination: FolderDestination,
+  { signal, onProgress, onTransferProgress }: FolderRestoreOptions,
+): Promise<FolderRestoreResult> {
+  if (manifest.status !== 'complete') {
+    throw new BackupError('INVALID_DATA', 'Этот бэкап папки ещё не завершён.');
+  }
+
+  let restored = 0;
+  let unchanged = 0;
+  const issues: RestoreIssue[] = [];
+  const blocked = new Set<string>();
+  try {
+    // A parent path sorts before its descendants, including for older manifests.
+    for (const [index, path] of manifest.directories.toSorted().entries()) {
+      assertNotAborted(signal);
+      onProgress({
+        stage: 'directories',
+        path,
+        completed: index,
+        total: manifest.directories.length,
+      });
+      if (blocked.has(parentDirectoryPath(path))) {
+        blocked.add(path);
+      } else if (!(await destination.createDirectory(path))) {
+        blocked.add(path);
+        issues.push({ path, kind: 'conflict', message: 'На месте подпапки уже есть файл.' });
+      }
+    }
+
+    for (const [index, file] of manifest.files.entries()) {
+      assertNotAborted(signal);
+      const { path, backup } = file;
+      onProgress({ stage: 'files', path, completed: index, total: manifest.files.length });
+      if (blocked.has(parentDirectoryPath(path))) {
+        issues.push({
+          path,
+          kind: 'conflict',
+          message: 'Родительская папка недоступна из-за конфликта.',
+        });
+        continue;
+      }
+
+      try {
+        const existing = await destination.readFile(path);
+        if (existing === 'directory') {
+          throw new BackupError('CONFLICT', 'На месте файла уже есть папка.');
+        }
+        if (existing) {
+          if (existing.size !== backup.size || (await hashBlob(existing, signal)) !== file.sha256) {
+            throw new BackupError('CONFLICT', 'На диске есть файл с другим содержимым.');
+          }
+          unchanged += 1;
+          continue;
+        }
+
+        const description = await transport.loadManifest(backup, signal);
+        if (JSON.stringify(description.parts) !== JSON.stringify(file.parts)) {
+          throw new BackupError('INVALID_DATA', 'Части файла не совпадают с манифестом папки.');
+        }
+        assertNotAborted(signal);
+        const sink = await destination.openFile(path, signal);
+        await restoreBackup(description, transport, sink, {
+          signal,
+          expectedSha256: file.sha256,
+          onProgress(progress) {
+            onTransferProgress({ ...progress, name: path });
+          },
+        });
+        restored += 1;
+      } catch (error) {
+        assertNotAborted(signal);
+        if (!(error instanceof BackupError)) {
+          throw error;
+        }
+        if (error.code === 'CONFLICT') {
+          issues.push({ path, kind: 'conflict', message: error.message });
+        } else if (['MISSING_PART', 'CHECKSUM', 'INVALID_DATA'].includes(error.code)) {
+          issues.push({ path, kind: 'error', message: error.message });
+        } else {
+          throw error;
+        }
+      }
+    }
+    assertNotAborted(signal);
+    return { restored, unchanged, issues, status: 'finished' };
+  } catch (error) {
+    return { restored, unchanged, issues, status: 'stopped', error };
+  }
+}

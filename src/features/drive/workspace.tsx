@@ -32,6 +32,7 @@ import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities'
 import type { Filter } from './file-filter';
 import { matchesFilter } from './file-filter';
 import { FolderBackupPanel, FolderBackupStatus } from './folder-backup-panel';
+import { FolderRestorePanel, FolderRestoreStatus } from './folder-restore-panel';
 import { useDrive } from './use-drive';
 
 interface WorkspaceProps {
@@ -70,7 +71,8 @@ export function Workspace({
     capabilities.indexedDB,
   );
   const canUpload = state.storageAvailable && (session.mode === 'demo' || browserReady);
-  const canChooseFolder = canUpload && capabilities?.directoryPicker === true;
+  const canChooseFolder =
+    canUpload && capabilities?.directoryPicker === true && !state.folderCatalog.loading;
   const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
   const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
   const entries = state.entries
@@ -235,11 +237,14 @@ export function Workspace({
       {state.folderProgress && (
         <FolderBackupStatus progress={state.folderProgress} onPause={drive.pause} />
       )}
+      {state.folderRestoreProgress && (
+        <FolderRestoreStatus progress={state.folderRestoreProgress} onPause={drive.pause} />
+      )}
       {state.progress && (
         <TransferCard
           progress={state.progress}
           bytesPerSecond={state.bytesPerSecond}
-          onPause={drive.pause}
+          onPause={state.folderProgress || state.folderRestoreProgress ? undefined : drive.pause}
         />
       )}
       {section === 'about' ? (
@@ -338,6 +343,14 @@ export function Workspace({
             onChoose={chooseFolder}
             onSelect={drive.selectFolderTarget}
             onSave={drive.saveFolder}
+          />
+          <FolderRestorePanel
+            catalog={state.folderCatalog}
+            report={state.folderRestoreReport}
+            supported={capabilities?.directoryPicker}
+            busy={busy}
+            onRefresh={drive.refreshFolders}
+            onRestore={drive.restoreFolder}
           />
           <section className="files-panel">
             <div className="files-toolbar">

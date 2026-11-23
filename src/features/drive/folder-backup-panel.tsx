@@ -1,5 +1,5 @@
 import { FolderClosed, Pause } from 'lucide-react';
-import type { JSX } from 'react';
+import type { JSX, ReactNode } from 'react';
 
 import { formatDate } from '@/components/format';
 import type { FolderBackupProgress } from '@/domain/folder-backup';
@@ -104,32 +104,59 @@ export function FolderBackupStatus({
     committing: 'Сохраняем структуру папки',
   };
   return (
-    <section className="transfer-card" aria-label="Копирование папки">
+    <FolderTransferStatus
+      label="Копирование папки"
+      title={labels[progress.stage]}
+      path={progress.path}
+      pauseLabel="Приостановить бэкап папки"
+      onPause={onPause}
+    >
+      {progress.total !== undefined && (
+        <div className="transfer-meta">
+          <span>
+            Обработано {progress.uploaded + progress.reused} из {progress.total}
+          </span>
+          <span>
+            Загружено {progress.uploaded} · Уже было {progress.reused}
+          </span>
+        </div>
+      )}
+    </FolderTransferStatus>
+  );
+}
+
+export function FolderTransferStatus({
+  label,
+  title,
+  path,
+  pauseLabel,
+  onPause,
+  children,
+}: {
+  readonly label: string;
+  readonly title: string;
+  readonly path: string | undefined;
+  readonly pauseLabel: string;
+  readonly onPause: () => void;
+  readonly children: ReactNode;
+}): JSX.Element {
+  return (
+    <section className="transfer-card" aria-label={label}>
       <div className="transfer-icon">
         <FolderClosed aria-hidden="true" />
       </div>
       <div className="transfer-details">
         <div className="transfer-title">
-          <strong>{labels[progress.stage]}</strong>
+          <strong>{title}</strong>
         </div>
-        {progress.path && <p className="folder-progress-path">{progress.path}</p>}
-        {progress.total !== undefined && (
-          <div className="transfer-meta">
-            <span>
-              Обработано {progress.uploaded + progress.reused} из {progress.total}
-            </span>
-            <span>
-              Загружено {progress.uploaded} · Уже было {progress.reused}
-            </span>
-          </div>
+        {path && (
+          <p className="folder-progress-path" title={path}>
+            {path}
+          </p>
         )}
+        {children}
       </div>
-      <button
-        type="button"
-        className="icon-button"
-        onClick={onPause}
-        aria-label="Приостановить бэкап папки"
-      >
+      <button type="button" className="icon-button" onClick={onPause} aria-label={pauseLabel}>
         <Pause size={18} aria-hidden="true" />
       </button>
     </section>

@@ -58,8 +58,8 @@ export const folderManifestSchema = z
     const paths = new Set(directories);
     const messageIds = new Set<number>();
     const parentExists = (path: string): boolean => {
-      const slash = path.lastIndexOf('/');
-      return slash < 0 || directories.has(path.slice(0, slash));
+      const parent = parentDirectoryPath(path);
+      return parent === '' || directories.has(parent);
     };
     if (
       directories.size !== manifest.directories.length ||
@@ -95,6 +95,10 @@ export type FolderMetadata = z.infer<typeof folderMetadataSchema>;
 export type FolderCatalogEntry = z.infer<typeof folderCatalogEntrySchema>;
 export type FolderFile = z.infer<typeof folderFileSchema>;
 export type FolderManifest = z.infer<typeof folderManifestSchema>;
+
+export function parentDirectoryPath(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf('/')));
+}
 
 export function folderFileKey(folderId: string, path: string, sha256: string): string {
   return hashText(JSON.stringify([folderId, path, sha256]));

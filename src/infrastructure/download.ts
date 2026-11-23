@@ -24,22 +24,25 @@ export function saveBlob(blob: Blob, name: string): void {
   }, 60_000);
 }
 
+export function writableDownloadSink(writable: FileSystemWritableFileStream): DownloadSink {
+  return {
+    write(bytes): Promise<void> {
+      return writable.write(new Uint8Array(bytes));
+    },
+    close(): Promise<void> {
+      return writable.close();
+    },
+    abort(): Promise<void> {
+      return writable.abort();
+    },
+  };
+}
+
 /** Invoke from a click handler before awaiting any network request. */
 export async function chooseDownloadSink(name: string, size: number): Promise<DownloadSink> {
   if (window.showSaveFilePicker) {
     const handle = await window.showSaveFilePicker({ suggestedName: name, id: 'cloud-tg-restore' });
-    const writable = await handle.createWritable();
-    return {
-      async write(bytes): Promise<void> {
-        await writable.write(new Uint8Array(bytes));
-      },
-      async close(): Promise<void> {
-        await writable.close();
-      },
-      async abort(): Promise<void> {
-        await writable.abort();
-      },
-    };
+    return writableDownloadSink(await handle.createWritable());
   }
   if (size > MEMORY_DOWNLOAD_LIMIT) {
     throw new BackupError(

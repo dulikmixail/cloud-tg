@@ -7,20 +7,25 @@ declare global {
   interface Window {
     showDirectoryPicker?: (options: {
       readonly id: string;
-      readonly mode: 'read';
+      readonly mode: 'read' | 'readwrite';
     }) => Promise<FileSystemDirectoryHandle>;
   }
 }
 
-export async function chooseDirectory(): Promise<FileSystemDirectoryHandle | undefined> {
+export async function chooseDirectory(
+  mode: 'read' | 'readwrite' = 'read',
+): Promise<FileSystemDirectoryHandle | undefined> {
   if (!window.showDirectoryPicker) {
     throw new BackupError(
       'BROWSER',
-      'Для бэкапа папки откройте Cloud TG в Chrome или Edge на компьютере.',
+      'Для работы с папками откройте Cloud TG в Chrome или Edge на компьютере.',
     );
   }
   try {
-    return await window.showDirectoryPicker({ id: 'cloud-tg-backup-folder', mode: 'read' });
+    return await window.showDirectoryPicker({
+      id: mode === 'read' ? 'cloud-tg-backup-folder' : 'cloud-tg-restore-folder',
+      mode,
+    });
   } catch (error) {
     if (isAbort(error)) {
       return undefined;
