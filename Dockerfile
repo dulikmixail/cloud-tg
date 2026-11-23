@@ -13,5 +13,6 @@ RUN npm run build
 FROM nginx:stable-alpine
 
 COPY deploy/nginx/cloud-tg-auth.conf /etc/nginx/conf.d/cloud-tg-auth.conf
+COPY --chmod=0755 deploy/nginx/install-auth-secret.sh /docker-entrypoint.d/40-install-auth-secret.sh
 COPY --from=build /app/out/ /usr/share/nginx/html/
 EXPOSE 80
