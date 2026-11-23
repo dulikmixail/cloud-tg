@@ -146,6 +146,7 @@ export async function uploadBackupWithManifest(
     const recovered = previous
       ? await transport.findPart({
           uploadId: checkpoint.id,
+          ...(folder ? { folderId: folder.id } : {}),
           index: range.index,
           size: range.size,
           sha256: digest,
@@ -166,6 +167,7 @@ export async function uploadBackupWithManifest(
       recovered ??
       (await transport.uploadPart({
         uploadId: checkpoint.id,
+        ...(folder ? { folderId: folder.id } : {}),
         index: range.index,
         data,
         sha256: digest,

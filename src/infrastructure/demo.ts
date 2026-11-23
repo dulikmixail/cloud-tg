@@ -17,6 +17,8 @@ import type {
   FindPartRequest,
   UploadPartRequest,
 } from '@/domain/ports';
+import type { BackupDocument, DeletionScope, PreparedDeletion } from '@/domain/storage-deletion';
+import { countDeletionDocuments, selectDocumentsForDeletion } from '@/domain/storage-deletion';
 import { uploadBackup } from '@/domain/upload';
 
 export class MemoryCheckpoints implements CheckpointStore {
@@ -45,6 +47,7 @@ export class MemoryCheckpoints implements CheckpointStore {
 
 interface DemoPart {
   readonly uploadId: string;
+  readonly folderId?: string;
   readonly part: Part;
   readonly blob: Blob;
 }
@@ -136,7 +139,12 @@ export class DemoTransport implements BackupTransport {
       sha256: request.sha256,
       messageId: this.nextMessageId++,
     };
-    this.parts.set(part.messageId, { part, uploadId: request.uploadId, blob: request.data });
+    this.parts.set(part.messageId, {
+      part,
+      uploadId: request.uploadId,
+      ...(request.folderId ? { folderId: request.folderId } : {}),
+      blob: request.data,
+    });
     request.onProgress(request.data.size);
     return Promise.resolve(part);
   }
@@ -147,6 +155,7 @@ export class DemoTransport implements BackupTransport {
       [...this.parts.values()].find(
         (item) =>
           item.uploadId === request.uploadId &&
+          (item.folderId === undefined || item.folderId === request.folderId) &&
           item.part.index === request.index &&
           item.part.sha256 === request.sha256 &&
           item.part.size === request.size,
@@ -196,6 +205,62 @@ export class DemoTransport implements BackupTransport {
     }
     this.backups.delete(entry.id);
     return Promise.resolve();
+  }
+
+  public async prepareDeletion(
+    scope: DeletionScope,
+    checkpoints: readonly Checkpoint[],
+    signal: AbortSignal,
+  ): Promise<PreparedDeletion> {
+    assertNotAborted(signal);
+    const documents: BackupDocument[] = [
+      ...[...this.parts.values()].map(({ part, uploadId, folderId }) => ({
+        ...part,
+        uploadId,
+        folderId,
+        kind: 'part' as const,
+      })),
+      ...[...this.backups.values()].map(({ entry }) => ({ ...entry, kind: 'file' as const })),
+      ...[...this.folders.values()].map(({ entry }) => ({ ...entry, kind: 'folder' as const })),
+    ];
+    async function* snapshots(transport: DemoTransport): AsyncIterable<FolderManifest> {
+      for (const { entry } of transport.folders.values()) {
+        if (scope.kind === 'folder' && entry.id === scope.id && entry.fileCount !== null) {
+          yield await transport.loadFolderManifest(entry, signal);
+        }
+      }
+    }
+    const selected = await selectDocumentsForDeletion(
+      scope,
+      documents,
+      snapshots(this),
+      checkpoints,
+    );
+    assertNotAborted(signal);
+    return {
+      counts: countDeletionDocuments(selected),
+      remove: (deleteSignal, onDeleted): ReturnType<PreparedDeletion['remove']> => {
+        assertNotAborted(deleteSignal);
+        let deleted = 0;
+        const messageIds: number[] = [];
+        for (const document of selected) {
+          assertNotAborted(deleteSignal);
+          messageIds.push(document.messageId);
+          const removed =
+            document.kind === 'part'
+              ? this.parts.delete(document.messageId)
+              : document.kind === 'folder'
+                ? this.folders.delete(document.messageId)
+                : this.backups.get(document.id)?.entry.messageId === document.messageId &&
+                  this.backups.delete(document.id);
+          if (removed) {
+            deleted += 1;
+          }
+        }
+        onDeleted(deleted);
+        return Promise.resolve({ deleted, messageIds });
+      },
+    };
   }
 
   public async *downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array> {

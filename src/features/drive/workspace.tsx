@@ -9,6 +9,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { JSX } from 'react';
@@ -23,6 +24,7 @@ import { DeleteDialog } from '@/components/delete-dialog';
 import { FileTable } from '@/components/file-table';
 import { formatBytes } from '@/components/format';
 import { PendingUploads } from '@/components/pending-uploads';
+import { StorageDeleteDialog } from '@/components/storage-delete-dialog';
 import { TransferCard } from '@/components/transfer-card';
 import { UploadLimitDialog } from '@/components/upload-limit-dialog';
 import { MEMORY_DOWNLOAD_LIMIT } from '@/domain/constants';
@@ -234,6 +236,18 @@ export function Workspace({
         </div>
       )}
       <BrowserReadiness capabilities={capabilities} />
+      {state.deletionProgress && (
+        <div className="message" role="status">
+          <span>{state.deletionProgress}</span>
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            onClick={drive.pause}
+          >
+            Остановить
+          </button>
+        </div>
+      )}
       {state.folderProgress && (
         <FolderBackupStatus progress={state.folderProgress} onPause={drive.pause} />
       )}
@@ -351,6 +365,9 @@ export function Workspace({
             busy={busy}
             onRefresh={drive.refreshFolders}
             onRestore={drive.restoreFolder}
+            onDelete={(entry) => {
+              drive.prepareDeletion({ kind: 'folder', id: entry.id, name: entry.name });
+            }}
           />
           <section className="files-panel">
             <div className="files-toolbar">
@@ -489,6 +506,19 @@ export function Workspace({
               </span>
             </div>
           </section>
+          <div className="drive-cleanup">
+            <button
+              type="button"
+              className="button button-secondary button-small delete-action"
+              disabled={busy || state.loading || state.folderCatalog.loading}
+              onClick={() => {
+                drive.prepareDeletion({ kind: 'drive' });
+              }}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+              Очистить диск Cloud TG
+            </button>
+          </div>
           {state.pending.length + state.corrupt.length > 0 && (
             <PendingUploads
               pending={state.pending}
@@ -512,6 +542,14 @@ export function Workspace({
             drive.deleteBackups(deleteTargets);
             setDeleteTargets(undefined);
           }}
+        />
+      )}
+      {state.deletionPlan && (
+        <StorageDeleteDialog
+          plan={state.deletionPlan}
+          demo={session.mode === 'demo'}
+          onCancel={drive.cancelDeletion}
+          onConfirm={drive.confirmDeletion}
         />
       )}
       {pendingUploadFiles && (

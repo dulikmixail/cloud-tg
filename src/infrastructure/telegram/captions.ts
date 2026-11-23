@@ -10,9 +10,13 @@ import { catalogEntrySchema, metadataSchema, partSchema } from '@/domain/manifes
 const partCaptionSchema = partSchema
   .unwrap()
   .omit({ messageId: true })
-  .extend({ uploadId: z.uuid() })
+  .extend({ uploadId: z.uuid(), folderId: z.uuid().optional() })
   .readonly();
 export type PartCaption = z.infer<typeof partCaptionSchema>;
+
+export function partDocumentName(uploadId: string, index: number): string {
+  return `${uploadId}.part-${String(index).padStart(4, '0')}.bin`;
+}
 
 function caption(marker: string, value: unknown): string {
   const result = `${marker}\n${JSON.stringify(value)}`;

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { errorMessage } from '@/application/error-message';
 import type { AppSession } from '@/application/session';
+import type { StorageDeletionPlan } from '@/application/storage-deletion';
+import { prepareStorageDeletion } from '@/application/storage-deletion';
 import { MEBIBYTE } from '@/domain/constants';
 import { assertNotAborted, isAbort } from '@/domain/errors';
 import type { FolderBackupProgress, FolderTarget } from '@/domain/folder-backup';
@@ -14,6 +16,7 @@ import { restoreFolder } from '@/domain/folder-restore';
 import type { CatalogEntry } from '@/domain/manifest';
 import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
+import type { DeletionScope } from '@/domain/storage-deletion';
 import { uploadBackup } from '@/domain/upload';
 import { chooseDirectory, scanDirectory } from '@/infrastructure/directory';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
@@ -56,6 +59,8 @@ export interface DriveState {
   readonly folderCatalog: FolderCatalog;
   readonly folderRestoreProgress: FolderRestoreProgress | 'loading' | undefined;
   readonly folderRestoreReport: FolderRestoreReport | undefined;
+  readonly deletionPlan: StorageDeletionPlan | undefined;
+  readonly deletionProgress: string | undefined;
   readonly bytesPerSecond: number | undefined;
   readonly error: string | undefined;
   readonly notice: string | undefined;
@@ -73,6 +78,9 @@ export interface DriveActions {
   readonly restore: (entry: CatalogEntry) => void;
   readonly exportManifest: (entry: CatalogEntry) => void;
   readonly deleteBackups: (entries: readonly CatalogEntry[]) => void;
+  readonly prepareDeletion: (scope: DeletionScope) => void;
+  readonly confirmDeletion: () => void;
+  readonly cancelDeletion: () => void;
   readonly forgetCheckpoint: (id: string) => void;
   readonly pause: () => void;
   readonly dismissMessage: () => void;
@@ -93,6 +101,8 @@ export function useDrive(session: AppSession): DriveActions {
     folderCatalog: { entries: [], loading: true, error: undefined },
     folderRestoreProgress: undefined,
     folderRestoreReport: undefined,
+    deletionPlan: undefined,
+    deletionProgress: undefined,
     bytesPerSecond: undefined,
     error: undefined,
     notice: undefined,
@@ -301,6 +311,7 @@ export function useDrive(session: AppSession): DriveActions {
           progress: undefined,
           folderProgress: undefined,
           folderRestoreProgress: undefined,
+          deletionProgress: undefined,
           bytesPerSecond: undefined,
         }));
       }
@@ -674,6 +685,112 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
+  async function prepareDeletion(scope: DeletionScope): Promise<void> {
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    setState((current) => ({ ...current, deletionProgress: 'Проверяем документы для удаления…' }));
+    let plan: StorageDeletionPlan | undefined;
+    try {
+      plan = await prepareStorageDeletion(
+        scope,
+        session.transport,
+        session.checkpoints,
+        controller.signal,
+      );
+    } catch (error) {
+      if (mounted.current) {
+        setState((current) => ({
+          ...current,
+          error: isAbort(error) ? undefined : errorMessage(error),
+          notice: isAbort(error) ? 'Проверка остановлена.' : undefined,
+        }));
+      }
+    } finally {
+      await finish(controller);
+    }
+    if (plan && !controller.signal.aborted && mounted.current) {
+      const { files, folders, parts } = plan.counts;
+      if (files + folders + parts + plan.checkpointCount === 0) {
+        const message = plan.checkpointsUnavailable
+          ? 'Документы для удаления не найдены. Локальный прогресс недоступен.'
+          : 'Документы и записи прогресса для удаления не найдены.';
+        setState((current) => ({ ...current, notice: message }));
+      } else {
+        setState((current) => ({ ...current, deletionPlan: plan }));
+      }
+    }
+  }
+
+  async function performStorageDeletion(): Promise<void> {
+    const plan = state.deletionPlan;
+    if (!plan) {
+      return;
+    }
+    const controller = begin();
+    if (!controller) {
+      return;
+    }
+    const total = plan.counts.parts + plan.counts.files + plan.counts.folders;
+    setState((current) => ({
+      ...current,
+      deletionPlan: undefined,
+      deletionProgress:
+        total === 0 ? 'Очищаем записи прогресса…' : 'Сверяем подтверждённые документы…',
+      folderSelection: undefined,
+      folderRestoreReport: undefined,
+    }));
+    let deleted = 0;
+    let result: Awaited<ReturnType<StorageDeletionPlan['run']>> | undefined;
+    let failure: unknown;
+    try {
+      result = await plan.run(controller.signal, (count) => {
+        deleted = count;
+        if (mounted.current && total > 0) {
+          setState((current) => ({
+            ...current,
+            deletionProgress: `Удалено ${String(count)} из ${String(total)} документов`,
+          }));
+        }
+      });
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      if (mounted.current) {
+        const signal = new AbortController().signal;
+        await Promise.allSettled([load(signal), loadFolders(signal)]);
+      }
+      if (mounted.current) {
+        const { messageIds, clearedCheckpoints, cleanupFailed } = result ?? {};
+        const removed = new Set(messageIds);
+        setState((current) => ({
+          ...current,
+          entries: current.entries.filter((entry) => !removed.has(entry.messageId)),
+          folderCatalog: {
+            ...current.folderCatalog,
+            entries: current.folderCatalog.entries.filter((entry) => !removed.has(entry.messageId)),
+          },
+          notice: result
+            ? `Удалено документов: ${String(result.deleted)}. Очищено записей прогресса: ${String(clearedCheckpoints)}.`
+            : controller.signal.aborted || isAbort(failure)
+              ? `Удаление остановлено. Подтверждено удаление документов: ${String(deleted)}. Запустите проверку снова для оставшихся.`
+              : undefined,
+          error: result
+            ? cleanupFailed
+              ? 'Документы удалены. Проверьте доступ к локальному прогрессу и повторите очистку записей.'
+              : current.error
+            : controller.signal.aborted || isAbort(failure)
+              ? current.error
+              : `Удаление прервано. Подтверждено удаление документов: ${String(deleted)}. ${errorMessage(failure)}`,
+        }));
+      }
+    } finally {
+      await finish(controller);
+    }
+  }
+
   return {
     state,
     refresh(): void {
@@ -726,6 +843,15 @@ export function useDrive(session: AppSession): DriveActions {
     },
     deleteBackups(entries): void {
       performDelete(entries).catch(reportError);
+    },
+    prepareDeletion(scope): void {
+      prepareDeletion(scope).catch(reportError);
+    },
+    confirmDeletion(): void {
+      performStorageDeletion().catch(reportError);
+    },
+    cancelDeletion(): void {
+      setState((current) => ({ ...current, deletionPlan: undefined }));
     },
     forgetCheckpoint(id): void {
       if (activeOperation.current) {

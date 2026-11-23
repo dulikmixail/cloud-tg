@@ -229,6 +229,42 @@ test('selects multiple files across a filter and deletes them together', async (
   );
 });
 
+test('confirms deletion of the entire Cloud TG drive only after the checkbox and phrase', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  const rows = page.getByRole('row');
+  await expect(rows).toHaveCount(4);
+  const open = page.getByRole('button', { name: 'Очистить диск Cloud TG', exact: true });
+  const dialog = page.getByRole('dialog');
+  const next = dialog.getByRole('button', { name: 'Продолжить' });
+  const acknowledgement = dialog.getByRole('checkbox');
+  const phrase = dialog.getByRole('textbox', { name: 'Введите ОЧИСТИТЬ ДИСК' });
+  const remove = dialog.getByRole('button', { name: 'Очистить диск', exact: true });
+
+  await open.click();
+  await expect(next).toBeDisabled();
+  await acknowledgement.check();
+  await next.click();
+  await expect(remove).toBeDisabled();
+  await phrase.fill('очистить диск');
+  await expect(remove).toBeDisabled();
+  await phrase.fill('ОЧИСТИТЬ ДИСК');
+  await expect(remove).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Отмена' }).click();
+  await expect(rows).toHaveCount(4);
+
+  await open.click();
+  await expect(acknowledgement).not.toBeChecked();
+  await acknowledgement.check();
+  await next.click();
+  await phrase.fill('ОЧИСТИТЬ ДИСК');
+  await remove.click();
+  await expect(page.getByText('Удалено документов: 6.', { exact: false })).toBeVisible();
+  await expect(page.getByText('0 из 0 файлов', { exact: true })).toBeVisible();
+});
+
 test('shows transfer speed and clears a stalled rate while restoring', async ({
   page,
 }, testInfo) => {

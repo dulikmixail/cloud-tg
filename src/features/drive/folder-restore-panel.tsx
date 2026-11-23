@@ -1,4 +1,4 @@
-import { FolderClosed, RefreshCw } from 'lucide-react';
+import { FolderClosed, RefreshCw, Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
 
 import { formatDate } from '@/components/format';
@@ -15,6 +15,7 @@ export function FolderRestorePanel({
   busy,
   onRefresh,
   onRestore,
+  onDelete,
 }: {
   readonly catalog: FolderCatalog;
   readonly report: FolderRestoreReport | undefined;
@@ -22,8 +23,9 @@ export function FolderRestorePanel({
   readonly busy: boolean;
   readonly onRefresh: () => void;
   readonly onRestore: (entry: FolderCatalogEntry) => void;
+  readonly onDelete: (entry: FolderCatalogEntry) => void;
 }): JSX.Element {
-  const entries = catalog.entries.filter((entry) => entry.fileCount !== null);
+  const { entries } = catalog;
   return (
     <section className="folder-backup" aria-labelledby="folder-restore-title">
       <div className="folder-backup-header">
@@ -57,7 +59,7 @@ export function FolderRestorePanel({
         </p>
       )}
       {entries.length === 0 && !catalog.loading && !catalog.error && (
-        <p className="muted">Завершённые копии папок появятся здесь.</p>
+        <p className="muted">Копии папок появятся здесь.</p>
       )}
       {entries.length > 0 && (
         <>
@@ -72,21 +74,40 @@ export function FolderRestorePanel({
                 <div className="folder-restore-name">
                   <strong title={entry.name}>{entry.name}</strong>
                   <span className="muted">
-                    {formatDate(entry.createdAt)} · {entry.fileCount} файлов ·{' '}
-                    {entry.id.slice(0, 8)}
+                    {formatDate(entry.createdAt)} ·{' '}
+                    {entry.fileCount === null
+                      ? 'Незавершённая копия'
+                      : `${String(entry.fileCount)} файлов`}{' '}
+                    · {entry.id.slice(0, 8)}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="button button-secondary button-small"
-                  aria-label={`Восстановить папку ${entry.name} · ${entry.id.slice(0, 8)}`}
-                  disabled={busy || catalog.loading || supported !== true}
-                  onClick={() => {
-                    onRestore(entry);
-                  }}
-                >
-                  Восстановить папку
-                </button>
+                <div className="folder-backup-actions">
+                  {entry.fileCount !== null && (
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      aria-label={`Восстановить папку ${entry.name} · ${entry.id.slice(0, 8)}`}
+                      disabled={busy || catalog.loading || supported !== true}
+                      onClick={() => {
+                        onRestore(entry);
+                      }}
+                    >
+                      Восстановить папку
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-button delete-action"
+                    aria-label={`Удалить бэкап папки ${entry.name} · ${entry.id.slice(0, 8)}`}
+                    title="Удалить бэкап папки со всеми версиями"
+                    disabled={busy || catalog.loading}
+                    onClick={() => {
+                      onDelete(entry);
+                    }}
+                  >
+                    <Trash2 size={17} aria-hidden="true" />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

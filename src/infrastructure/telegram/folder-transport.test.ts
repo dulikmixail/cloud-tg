@@ -107,7 +107,11 @@ describe('Telegram folder backups', () => {
             messageId,
             {
               id: messageId,
-              text: partCaption({ ...part, uploadId: metadata.id }),
+              text: partCaption({
+                ...part,
+                uploadId: metadata.id,
+                folderId: part.index % 2 === 0 ? manifest.id : undefined,
+              }),
               media: { type: 'document', fileSize: part.size },
             },
           ] as const,

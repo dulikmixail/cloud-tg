@@ -4,6 +4,7 @@ import { MAX_CHUNK_SIZE, MAX_PARTS } from './constants';
 import type { FolderCatalogEntry, FolderManifest } from './folder-manifest';
 import type { CatalogEntry, Manifest, Part } from './manifest';
 import { folderFileOriginSchema, partSchema } from './manifest';
+import type { DeletionScope, PreparedDeletion } from './storage-deletion';
 
 export const checkpointSchema = z
   .strictObject({
@@ -53,6 +54,7 @@ export interface CheckpointStore {
 
 export interface UploadPartRequest {
   readonly uploadId: string;
+  readonly folderId?: string;
   readonly index: number;
   readonly data: Blob;
   readonly sha256: string;
@@ -62,6 +64,7 @@ export interface UploadPartRequest {
 
 export interface FindPartRequest {
   readonly uploadId: string;
+  readonly folderId?: string;
   readonly index: number;
   readonly size: number;
   readonly sha256: string;
@@ -83,6 +86,11 @@ export interface BackupTransport {
   commitBackup(manifest: Manifest, signal: AbortSignal): Promise<CatalogEntry>;
   loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest>;
   deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void>;
+  prepareDeletion(
+    scope: DeletionScope,
+    checkpoints: readonly Checkpoint[],
+    signal: AbortSignal,
+  ): Promise<PreparedDeletion>;
   downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array>;
   listFolders(signal: AbortSignal): Promise<readonly FolderCatalogEntry[]>;
   loadFolderManifest(entry: FolderCatalogEntry, signal: AbortSignal): Promise<FolderManifest>;

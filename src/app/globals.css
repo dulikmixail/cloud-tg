@@ -1146,6 +1146,12 @@
     overflow-wrap: anywhere;
   }
 
+  .folder-backup-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .folder-restore-name strong,
   .folder-restore-report :where(div) > strong {
     font-size: 14px;
@@ -1463,6 +1469,12 @@
     display: flex;
     align-items: center;
     gap: 5px;
+  }
+
+  .drive-cleanup {
+    display: flex;
+    justify-content: end;
+    margin-top: 12px;
   }
 
   .small-empty {
@@ -1829,6 +1841,15 @@
     flex-wrap: wrap;
     gap: 10px;
     margin-top: 25px;
+  }
+
+  .delete-acknowledgement {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin-top: 18px;
+    font-size: 14px;
+    line-height: 1.5;
   }
 
   .delete-file-list {

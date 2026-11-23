@@ -22,9 +22,11 @@ import { metadataFromManifest, parseManifest } from '@/domain/manifest';
 import type {
   BackupReference,
   BackupTransport,
+  Checkpoint,
   FindPartRequest,
   UploadPartRequest,
 } from '@/domain/ports';
+import type { DeletionScope, PreparedDeletion } from '@/domain/storage-deletion';
 
 import {
   folderCaption,
@@ -33,7 +35,9 @@ import {
   parseFolderCaption,
   parsePartCaption,
   partCaption,
+  partDocumentName,
 } from './captions';
+import { prepareTelegramDeletion } from './storage-deletion';
 
 export class TelegramTransport implements BackupTransport {
   public constructor(
@@ -136,13 +140,25 @@ export class TelegramTransport implements BackupTransport {
     references: readonly BackupReference[],
     signal: AbortSignal,
   ): Promise<ReadonlySet<number>> {
-    const expected = new Map<number, { readonly caption: string; readonly size?: number }>();
+    const expected = new Map<
+      number,
+      { readonly caption: string; readonly size?: number; readonly folderCaption?: string }
+    >();
     for (const { backup, parts } of references) {
       const { messageId, ...metadata } = backup;
       expected.set(messageId, { caption: manifestCaption(metadata) });
       for (const { messageId: partMessageId, ...part } of parts) {
         expected.set(partMessageId, {
           caption: partCaption({ ...part, uploadId: backup.id }),
+          ...(backup.folder
+            ? {
+                folderCaption: partCaption({
+                  ...part,
+                  uploadId: backup.id,
+                  folderId: backup.folder.id,
+                }),
+              }
+            : {}),
           size: part.size,
         });
       }
@@ -157,7 +173,8 @@ export class TelegramTransport implements BackupTransport {
         }
         const reference = expected.get(message.id);
         if (
-          reference?.caption === message.text &&
+          reference &&
+          (reference.caption === message.text || reference.folderCaption === message.text) &&
           (reference.size === undefined
             ? (message.media.fileSize ?? Infinity) <= MAX_MANIFEST_SIZE
             : message.media.fileSize === reference.size)
@@ -196,7 +213,7 @@ export class TelegramTransport implements BackupTransport {
 
   public async uploadPart(request: UploadPartRequest): Promise<Part> {
     const client = this.scoped(request.signal);
-    const name = `${request.uploadId}.part-${String(request.index).padStart(4, '0')}.bin`;
+    const name = partDocumentName(request.uploadId, request.index);
     const file = await client.uploadFile({
       file: new File([request.data], name, { type: 'application/octet-stream' }),
       abortSignal: request.signal,
@@ -211,6 +228,7 @@ export class TelegramTransport implements BackupTransport {
         index: request.index,
         size: request.data.size,
         sha256: request.sha256,
+        ...(request.folderId ? { folderId: request.folderId } : {}),
       }),
     });
     return {
@@ -230,6 +248,7 @@ export class TelegramTransport implements BackupTransport {
       const info = parsePartCaption(message.text);
       if (
         info?.uploadId === request.uploadId &&
+        (info.folderId === undefined || info.folderId === request.folderId) &&
         info.index === request.index &&
         info.size === request.size &&
         info.sha256 === request.sha256 &&
@@ -350,6 +369,7 @@ export class TelegramTransport implements BackupTransport {
         const caption = parsePartCaption(message.text);
         if (
           caption?.uploadId !== manifest.id ||
+          caption.folderId !== undefined ||
           caption.index !== part.index ||
           caption.size !== part.size ||
           caption.sha256 !== part.sha256 ||
@@ -375,6 +395,17 @@ export class TelegramTransport implements BackupTransport {
       assertNotAborted(signal);
       await client.deleteMessagesById('me', descriptions.slice(index, index + 100));
     }
+  }
+
+  public prepareDeletion(
+    scope: DeletionScope,
+    checkpoints: readonly Checkpoint[],
+    signal: AbortSignal,
+  ): Promise<PreparedDeletion> {
+    return prepareTelegramDeletion(scope, checkpoints, signal, {
+      scoped: (operationSignal) => this.scoped(operationSignal),
+      loadFolder: (entry, operationSignal) => this.loadFolderManifest(entry, operationSignal),
+    });
   }
 
   public async *downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array> {
