@@ -12,5 +12,6 @@ RUN npm run build
 
 FROM nginx:stable-alpine
 
+COPY deploy/nginx/cloud-tg-auth.conf /etc/nginx/conf.d/cloud-tg-auth.conf
 COPY --from=build /app/out/ /usr/share/nginx/html/
 EXPOSE 80

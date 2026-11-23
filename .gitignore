@@ -17,6 +17,7 @@ blob-report/
 # Local environment
 .env*
 !.env.example
+*.htpasswd
 
 # Editor files
 .idea/
