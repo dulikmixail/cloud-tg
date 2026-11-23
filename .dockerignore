@@ -1,0 +1,15 @@
+.git
+.next
+node_modules
+out
+coverage
+playwright-report
+test-results
+*.tsbuildinfo
+.env*
+.agents
+.aws
+.codex
+.idea
+.openai
+**/.DS_Store
