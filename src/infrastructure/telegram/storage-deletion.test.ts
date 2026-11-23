@@ -1,4 +1,5 @@
 import type { TelegramClient } from '@mtcute/web';
+import { Long } from '@mtcute/web';
 import type { Mock } from 'vitest';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,7 +18,7 @@ interface TestDocument {
     readonly type: 'document';
     readonly fileName: string;
     readonly fileSize: number;
-    readonly uniqueFileId: string;
+    readonly raw: { readonly id: Long };
     readonly bytes: Uint8Array;
   };
 }
@@ -33,7 +34,7 @@ function document(id: number, text: string, fileName: string, size = 1, body = '
       type: 'document',
       fileName,
       fileSize: body ? bytes.length : size,
-      uniqueFileId: `file-${String(id)}`,
+      raw: { id: Long.fromNumber(id) },
       bytes,
     },
   };
@@ -119,6 +120,25 @@ function fixture(...initial: TestDocument[]): {
 }
 
 describe('Telegram storage deletion', () => {
+  it('previews and deletes a document when the encoded file ID is unavailable', async () => {
+    const file = fileManifest(1, metadata(crypto.randomUUID()));
+    const media = {
+      ...file.media,
+      get uniqueFileId(): string {
+        throw new TypeError('Unknown encoding: base64url');
+      },
+    };
+    const { transport, messages } = fixture({ ...file, media });
+
+    const plan = await transport.prepareDeletion({ kind: 'drive' }, [], signal());
+    expect(plan.counts).toEqual({ parts: 0, files: 1, folders: 0 });
+    await expect(plan.remove(signal(), noProgress)).resolves.toEqual({
+      deleted: 1,
+      messageIds: [1],
+    });
+    expect(messages.size).toBe(0);
+  });
+
   it('removes every version, draft and interrupted part belonging to the selected folder', async () => {
     const id = crypto.randomUUID();
     const other = crypto.randomUUID();
@@ -232,10 +252,17 @@ describe('Telegram storage deletion', () => {
 
   it('cancels the entire operation when a confirmed document was replaced', async () => {
     const file = metadata(crypto.randomUUID());
-    const original = fileManifest(1, file);
+    const message = fileManifest(1, file);
+    const original = {
+      ...message,
+      media: { ...message.media, raw: { id: Long.fromString('9007199254740992') } },
+    };
     const { transport, client, messages } = fixture(original, filePart(2, file.id));
     const plan = await transport.prepareDeletion({ kind: 'drive' }, [], signal());
-    messages.set(1, { ...original, media: { ...original.media, uniqueFileId: 'replacement' } });
+    messages.set(1, {
+      ...original,
+      media: { ...original.media, raw: { id: Long.fromString('9007199254740993') } },
+    });
     await expect(plan.remove(signal(), noProgress)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(client.deleteMessagesById).not.toHaveBeenCalled();
   });

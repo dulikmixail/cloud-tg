@@ -53,8 +53,9 @@ function backupDocument(message: Message): BackupDocument | undefined {
 
 function documentIdentity(message: Message): string | undefined {
   const media = message.media;
+  // Preserve the full 64-bit Telegram document ID when comparing messages.
   return media?.type === 'document'
-    ? JSON.stringify([media.uniqueFileId, media.fileName, media.fileSize, message.text])
+    ? JSON.stringify([media.raw.id.toString(), media.fileName, media.fileSize, message.text])
     : undefined;
 }
 
