@@ -1,6 +1,7 @@
 import { planChunks } from './chunks';
 import { DEFAULT_CHUNK_SIZE } from './constants';
 import { assertNotAborted, BackupError } from './errors';
+import type { BlobHasher } from './hashing';
 import { fingerprintFile, hashBlob } from './hashing';
 import type { CatalogEntry, FolderFileOrigin, Manifest } from './manifest';
 import { fileNameSchema, manifestSchema } from './manifest';
@@ -12,6 +13,7 @@ export interface UploadOptions {
   readonly onProgress: (progress: TransferProgress) => void;
   readonly chunkSize?: number;
   readonly folder?: FolderFileOrigin;
+  readonly hash?: BlobHasher;
 }
 
 export async function uploadBackup(
@@ -29,7 +31,7 @@ export async function uploadBackupWithManifest(
   store: CheckpointStore,
   options: UploadOptions,
 ): Promise<{ readonly entry: CatalogEntry; readonly manifest: Manifest }> {
-  const { signal, onProgress, folder } = options;
+  const { signal, onProgress, folder, hash = hashBlob } = options;
   assertNotAborted(signal);
   const fingerprint = folder?.key ?? (await fingerprintFile(file, signal));
   const pending = await store.list(transport.accountId);
@@ -87,7 +89,7 @@ export async function uploadBackupWithManifest(
           part: part.index + 1,
           partCount: manifest.parts.length,
         });
-        const digest = await hashBlob(file.slice(start, start + part.size), signal);
+        const digest = await hash(file.slice(start, start + part.size), signal);
         if (digest !== part.sha256) {
           throw new BackupError(
             'CHECKSUM',
@@ -124,7 +126,7 @@ export async function uploadBackupWithManifest(
       partCount: ranges.length,
     });
     const data = file.slice(range.start, range.end);
-    const digest = await hashBlob(data, signal);
+    const digest = await hash(data, signal);
     const saved = checkpoint.parts[range.index];
     if (saved) {
       if (saved.sha256 !== digest) {

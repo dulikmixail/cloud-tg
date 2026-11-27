@@ -1,7 +1,7 @@
 import { FolderClosed, Pause } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
 
-import { formatDate } from '@/components/format';
+import { formatBytes, formatDate } from '@/components/format';
 import type { FolderBackupProgress } from '@/domain/folder-backup';
 
 import type { FolderSelection } from './use-drive';
@@ -100,9 +100,11 @@ export function FolderBackupStatus({
 }): JSX.Element {
   const labels: Record<FolderBackupProgress['stage'], string> = {
     scanning: 'Читаем список файлов и подпапок',
-    saving: 'Проверяем и сохраняем файлы',
+    hashing: 'Проверяем содержимое файла',
+    saving: 'Проверяем копии и сохраняем файлы',
     committing: 'Сохраняем структуру папки',
   };
+  const { fileProgress } = progress;
   return (
     <FolderTransferStatus
       label="Копирование папки"
@@ -111,6 +113,20 @@ export function FolderBackupStatus({
       pauseLabel="Приостановить бэкап папки"
       onPause={onPause}
     >
+      {fileProgress && (
+        <>
+          <progress
+            max={fileProgress.totalBytes || 1}
+            value={fileProgress.totalBytes === 0 ? 1 : fileProgress.completedBytes}
+            aria-label={labels.hashing}
+          />
+          <div className="transfer-meta">
+            <span>
+              {formatBytes(fileProgress.completedBytes)} из {formatBytes(fileProgress.totalBytes)}
+            </span>
+          </div>
+        </>
+      )}
       {progress.total !== undefined && (
         <div className="transfer-meta">
           <span>

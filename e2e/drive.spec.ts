@@ -151,6 +151,61 @@ test('uploads multiple parts, searches and restores exactly the original bytes',
   );
 });
 
+test('pauses a large folder file check in a worker and reuses the completed copy', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Folder backup uses the desktop directory picker.');
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    let holdFirstHash = true;
+    window.Worker = class extends NativeWorker {
+      public override postMessage(message: unknown): void {
+        // Keep the initial check pending until the test clicks pause.
+        if (holdFirstHash) {
+          holdFirstHash = false;
+          return;
+        }
+        super.postMessage(message);
+      }
+    };
+    window.showDirectoryPicker = async (): Promise<FileSystemDirectoryHandle> => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle('backup-source');
+    };
+  });
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const directory = await root.getDirectoryHandle('backup-source', { create: true });
+    const file = await directory.getFileHandle('archive.bin', { create: true });
+    const writable = await file.createWritable();
+    await writable.truncate(16 * 1024 * 1024);
+    await writable.close();
+  });
+
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await page.getByRole('button', { name: 'Выбрать папку' }).click();
+  const save = page.getByRole('button', { name: 'Сохранить папку' });
+  const [worker] = await Promise.all([page.waitForEvent('worker'), save.click()]);
+  await expect(page.getByRole('progressbar', { name: 'Проверяем содержимое файла' })).toBeVisible();
+  await Promise.all([
+    worker.waitForEvent('close'),
+    page.getByRole('button', { name: 'Приостановить бэкап папки' }).click(),
+  ]);
+  await expect(page.getByRole('status')).toContainText('Копирование папки приостановлено.');
+
+  await Promise.all([page.waitForEvent('worker'), save.click()]);
+  await expect(page.getByRole('status')).toContainText(
+    'Копия папки сохранена. Загружено файлов: 1.',
+  );
+
+  await page.getByRole('button', { name: 'Обновить копию' }).click();
+  await expect(page.getByRole('status')).toContainText(
+    'Копия папки актуальна. Загружено файлов: 0.',
+  );
+});
+
 test('confirms deletion, removes only the selected backup and updates totals', async ({
   page,
 }, testInfo) => {

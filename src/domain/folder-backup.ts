@@ -2,6 +2,7 @@ import { DEFAULT_CHUNK_SIZE } from './constants';
 import { assertNotAborted, BackupError } from './errors';
 import type { FolderCatalogEntry, FolderFile, FolderManifest } from './folder-manifest';
 import { folderFileKey, isNewerFolderEntry } from './folder-manifest';
+import type { BlobHasher } from './hashing';
 import { hashBlob } from './hashing';
 import type { CatalogEntry } from './manifest';
 import type { BackupReference, BackupTransport, CheckpointStore, TransferProgress } from './ports';
@@ -19,17 +20,19 @@ export interface FolderTarget {
 }
 
 export interface FolderBackupProgress {
-  readonly stage: 'scanning' | 'saving' | 'committing';
+  readonly stage: 'scanning' | 'hashing' | 'saving' | 'committing';
   readonly path?: string;
   readonly total?: number;
   readonly uploaded: number;
   readonly reused: number;
+  readonly fileProgress?: { readonly completedBytes: number; readonly totalBytes: number };
 }
 
 interface FolderBackupOptions {
   readonly signal: AbortSignal;
   readonly chunkSize?: number;
   readonly maxFileSize?: number;
+  readonly hash?: BlobHasher;
   readonly knownBackups: readonly CatalogEntry[];
   readonly onFolder: (entry: FolderCatalogEntry) => void;
   readonly onFile: (entry: CatalogEntry) => void;
@@ -129,6 +132,7 @@ export async function backupFolder(
   let reused = 0;
   const total = source.files.length;
   const chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
+  const hash = options.hash ?? hashBlob;
   const sortedFiles = source.files.toSorted((a, b) =>
     a.path < b.path ? -1 : Number(a.path > b.path),
   );
@@ -136,21 +140,37 @@ export async function backupFolder(
   for (const input of sortedFiles) {
     assertNotAborted(signal);
     const { path } = input;
-    onProgress({ stage: 'saving', path, total, uploaded, reused });
+    const saving = { stage: 'saving', path, total, uploaded, reused } as const;
+    onProgress(saving);
     const file = await input.open();
     if (options.maxFileSize !== undefined && file.size > options.maxFileSize) {
       throw new BackupError('LIMIT', `Файл «${path}» превышает лимит деморежима 32 МиБ.`);
     }
-    let sha256: string;
-    try {
-      sha256 = await hashBlob(file, signal);
-    } catch {
-      assertNotAborted(signal);
-      throw new BackupError(
-        'BROWSER',
-        `Не удалось прочитать «${path}». Проверьте диск и запустите копирование снова.`,
-      );
+    const hashFileData: BlobHasher = async (blob, abortSignal, onHashed) => {
+      try {
+        return await hash(blob, abortSignal, onHashed);
+      } catch (error) {
+        assertNotAborted(abortSignal);
+        if (error instanceof BackupError) {
+          throw error;
+        }
+        throw new BackupError(
+          'BROWSER',
+          `Не удалось прочитать «${path}». Проверьте диск и запустите копирование снова.`,
+        );
+      }
+    };
+    function reportHashProgress(completedBytes: number): void {
+      onProgress({
+        ...saving,
+        stage: 'hashing',
+        fileProgress: { completedBytes, totalBytes: file.size },
+      });
     }
+    reportHashProgress(0);
+    const sha256 = await hashFileData(file, signal, reportHashProgress);
+    assertNotAborted(signal);
+    onProgress(saving);
     const old = previousFiles.get(path);
     const key = folderFileKey(id, path, sha256);
     let reference =
@@ -167,6 +187,7 @@ export async function backupFolder(
         signal,
         chunkSize,
         folder: { id, key },
+        hash: hashFileData,
         onProgress: (progress) => {
           onTransferProgress({ ...progress, name: path });
         },

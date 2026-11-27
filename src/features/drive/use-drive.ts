@@ -18,6 +18,7 @@ import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domai
 import { restoreBackup } from '@/domain/restore';
 import type { DeletionScope } from '@/domain/storage-deletion';
 import { uploadBackup } from '@/domain/upload';
+import { hashFolderData } from '@/infrastructure/blob-hashing';
 import { chooseDirectory, scanDirectory } from '@/infrastructure/directory';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
 import { folderDestination } from '@/infrastructure/folder-destination';
@@ -413,6 +414,7 @@ export function useDrive(session: AppSession): DriveActions {
       assertNotAborted(signal);
       const result = await backupFolder(source, target, session.transport, session.checkpoints, {
         signal,
+        hash: hashFolderData,
         knownBackups: state.entries,
         ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE, maxFileSize: 32 * MEBIBYTE } : {}),
         onFolder(latest: FolderCatalogEntry) {
