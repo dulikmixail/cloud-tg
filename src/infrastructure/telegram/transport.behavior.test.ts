@@ -140,11 +140,13 @@ describe('Telegram file adapter', () => {
     expect(sentPart?.text).toContain(digest);
   });
 
-  it('accepts an ambiguously sent manifest after checking the original file', async () => {
+  it('accepts an ambiguously sent manifest after checking the source and remote parts', async () => {
     const file = new File(['test'], 'test.txt', { lastModified: 42 });
     let manifestBytes: Uint8Array | undefined;
-    let sentManifest:
-      { id: number; text: string; media: { type: string; fileSize: number } } | undefined;
+    const sentDocuments = new Map<
+      number,
+      { id: number; text: string; media: { type: string; fileSize: number } }
+    >();
     const client = {
       withParams: vi.fn().mockReturnThis(),
       uploadFile: vi.fn(async (options: { file: File }) => {
@@ -154,23 +156,27 @@ describe('Telegram file adapter', () => {
         return {};
       }),
       sendMedia: vi.fn((_chat: string, _media: unknown, options: { caption: string }) => {
-        if (options.caption.startsWith('#cloudtg_manifest_v1')) {
-          sentManifest = {
-            id: 43,
-            text: options.caption,
-            media: { type: 'document', fileSize: manifestBytes?.byteLength ?? 0 },
-          };
-          return Promise.reject(new Error('manifest response lost'));
-        }
-        return Promise.resolve({ id: 42 });
+        const isManifest = options.caption.startsWith('#cloudtg_manifest_v1');
+        const id = isManifest ? 43 : 42;
+        sentDocuments.set(id, {
+          id,
+          text: options.caption,
+          media: { type: 'document', fileSize: isManifest ? (manifestBytes?.byteLength ?? 0) : 4 },
+        });
+        return isManifest
+          ? Promise.reject(new Error('manifest response lost'))
+          : Promise.resolve({ id });
       }),
       iterSearchMessages: vi.fn(async function* (options: { query: string }) {
         await Promise.resolve();
+        const sentManifest = sentDocuments.get(43);
         if (options.query.startsWith('#cloudtg_manifest_v1') && sentManifest) {
           yield sentManifest;
         }
       }),
-      getMessages: vi.fn().mockImplementation(() => Promise.resolve([sentManifest])),
+      getMessages: vi.fn((_chat: string, ids: number[]) =>
+        Promise.resolve(ids.map((id) => sentDocuments.get(id))),
+      ),
       downloadAsBuffer: vi.fn().mockImplementation(() => Promise.resolve(manifestBytes)),
     };
     const transport = new TelegramTransport(client as unknown as TelegramClient, 'account');
@@ -184,6 +190,7 @@ describe('Telegram file adapter', () => {
     const entry = await uploadBackup(file, transport, checkpoints, options);
 
     expect(entry.messageId).toBe(43);
+    expect(client.getMessages).toHaveBeenLastCalledWith('me', [43, 42]);
     expect(client.sendMedia).toHaveBeenCalledTimes(2);
     expect(client.uploadFile).toHaveBeenCalledTimes(2);
     expect(await checkpoints.list('account')).toEqual([]);

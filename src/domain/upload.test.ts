@@ -141,6 +141,22 @@ describe('backup transfer', () => {
     expect(await store.list(transport.accountId)).toHaveLength(0);
   });
 
+  it('preserves the checkpoint when a committed backup has a missing part', async () => {
+    const file = new File(['abcdef'], 'backup.txt');
+    const { transport, store } = await preparePendingCleanup(file, 4);
+    const pending = await store.list(transport.accountId);
+    vi.spyOn(transport, 'hasPart').mockResolvedValueOnce(false);
+    const commit = vi.spyOn(transport, 'commitBackup');
+    const upload = vi.spyOn(transport, 'uploadPart');
+
+    await expect(
+      uploadBackup(file, transport, store, { signal: signal(), onProgress: noProgress }),
+    ).rejects.toMatchObject({ code: 'MISSING_PART' });
+    expect(await store.list(transport.accountId)).toEqual(pending);
+    expect(commit).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
   it('rejects changed middle bytes after a committed backup failed to clear its checkpoint', async () => {
     const bytes = new Uint8Array(256 * 1024).fill(17);
     const original = new File([bytes], 'original.bin', { lastModified: 42 });

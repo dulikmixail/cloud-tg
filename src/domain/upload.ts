@@ -97,19 +97,18 @@ export async function uploadBackupWithManifest(
           );
         }
       }
-      if (folder) {
-        const available = await transport.availableBackups(
-          [{ backup: committed, parts: manifest.parts }],
-          signal,
-        );
-        if (!available.has(committed.messageId)) {
-          throw new BackupError(
-            'MISSING_PART',
-            'Часть незавершённой копии удалена из Telegram. Забудьте её прогресс в разделе «Передачи» и запустите бэкап снова.',
-          );
-        }
-      }
       assertNotAborted(signal);
+      const available = await transport.availableBackups(
+        [{ backup: committed, parts: manifest.parts }],
+        signal,
+      );
+      assertNotAborted(signal);
+      if (!available.has(committed.messageId)) {
+        throw new BackupError(
+          'MISSING_PART',
+          'Часть копии или её описание отсутствует либо изменено в Telegram. Чтобы создать новую копию, забудьте прогресс в разделе «Передачи» и запустите бэкап снова.',
+        );
+      }
       await store.remove(checkpoint.id);
       return { entry: committed, manifest };
     }
