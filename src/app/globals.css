@@ -1639,6 +1639,22 @@
     font-size: 10px;
   }
 
+  .folder-backup-status .folder-progress-path,
+  .folder-backup-status .transfer-meta > span {
+    min-block-size: 1lh;
+    line-height: 1.4;
+  }
+
+  .folder-backup-status .transfer-meta > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .folder-backup-status progress[aria-hidden='true'] {
+    visibility: hidden;
+  }
+
   .pending-section {
     margin-top: 25px;
     padding: 22px;

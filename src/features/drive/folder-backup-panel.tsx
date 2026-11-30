@@ -2,7 +2,9 @@ import { FolderClosed, Pause } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
 
 import { formatBytes, formatDate } from '@/components/format';
+import { TransferMeter } from '@/components/transfer-card';
 import type { FolderBackupProgress } from '@/domain/folder-backup';
+import type { TransferProgress } from '@/domain/ports';
 
 import type { FolderSelection } from './use-drive';
 import { NEW_FOLDER } from './use-drive';
@@ -93,9 +95,13 @@ export function FolderBackupPanel({
 
 export function FolderBackupStatus({
   progress,
+  transfer,
+  bytesPerSecond,
   onPause,
 }: {
   readonly progress: FolderBackupProgress;
+  readonly transfer: TransferProgress | undefined;
+  readonly bytesPerSecond: number | undefined;
   readonly onPause: () => void;
 }): JSX.Element {
   const labels: Record<FolderBackupProgress['stage'], string> = {
@@ -104,44 +110,62 @@ export function FolderBackupStatus({
     saving: 'Проверяем копии и сохраняем файлы',
     committing: 'Сохраняем структуру папки',
   };
-  const { fileProgress } = progress;
+  const { fileProgress, total, uploaded, reused } = progress;
+  const totalBytes = fileProgress?.totalBytes ?? 1;
   return (
     <FolderTransferStatus
+      className="transfer-card folder-backup-status"
       label="Копирование папки"
       title={labels[progress.stage]}
-      path={progress.path}
+      path={progress.path ?? ''}
       pauseLabel="Приостановить бэкап папки"
       onPause={onPause}
     >
-      {fileProgress && (
+      {transfer ? (
+        <TransferMeter progress={transfer} bytesPerSecond={bytesPerSecond} />
+      ) : (
         <>
           <progress
-            max={fileProgress.totalBytes || 1}
-            value={fileProgress.totalBytes === 0 ? 1 : fileProgress.completedBytes}
+            max={Math.max(1, totalBytes)}
+            value={totalBytes === 0 ? 1 : (fileProgress?.completedBytes ?? 0)}
             aria-label={labels.hashing}
+            aria-hidden={fileProgress === undefined}
           />
           <div className="transfer-meta">
             <span>
-              {formatBytes(fileProgress.completedBytes)} из {formatBytes(fileProgress.totalBytes)}
+              {fileProgress && (
+                <>
+                  {formatBytes(fileProgress.completedBytes)} из{' '}
+                  {formatBytes(fileProgress.totalBytes)}
+                </>
+              )}
             </span>
+            <span />
           </div>
         </>
       )}
-      {progress.total !== undefined && (
-        <div className="transfer-meta">
-          <span>
-            Обработано {progress.uploaded + progress.reused} из {progress.total}
-          </span>
-          <span>
-            Загружено {progress.uploaded} · Уже было {progress.reused}
-          </span>
-        </div>
-      )}
+      <div className="transfer-meta">
+        <span>
+          {total !== undefined && (
+            <>
+              Обработано {uploaded + reused} из {total}
+            </>
+          )}
+        </span>
+        <span>
+          {total !== undefined && (
+            <>
+              Загружено {uploaded} · Уже было {reused}
+            </>
+          )}
+        </span>
+      </div>
     </FolderTransferStatus>
   );
 }
 
 export function FolderTransferStatus({
+  className = 'transfer-card',
   label,
   title,
   path,
@@ -149,6 +173,7 @@ export function FolderTransferStatus({
   onPause,
   children,
 }: {
+  readonly className?: string;
   readonly label: string;
   readonly title: string;
   readonly path: string | undefined;
@@ -157,7 +182,7 @@ export function FolderTransferStatus({
   readonly children: ReactNode;
 }): JSX.Element {
   return (
-    <section className="transfer-card" aria-label={label}>
+    <section className={className} aria-label={label}>
       <div className="transfer-icon">
         <FolderClosed aria-hidden="true" />
       </div>
@@ -165,7 +190,7 @@ export function FolderTransferStatus({
         <div className="transfer-title">
           <strong>{title}</strong>
         </div>
-        {path && (
+        {path !== undefined && (
           <p className="folder-progress-path" title={path}>
             {path}
           </p>

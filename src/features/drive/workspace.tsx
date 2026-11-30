@@ -249,16 +249,21 @@ export function Workspace({
         </div>
       )}
       {state.folderProgress && (
-        <FolderBackupStatus progress={state.folderProgress} onPause={drive.pause} />
+        <FolderBackupStatus
+          progress={state.folderProgress}
+          transfer={state.progress}
+          bytesPerSecond={state.bytesPerSecond}
+          onPause={drive.pause}
+        />
       )}
       {state.folderRestoreProgress && (
         <FolderRestoreStatus progress={state.folderRestoreProgress} onPause={drive.pause} />
       )}
-      {state.progress && (
+      {state.progress && !state.folderProgress && (
         <TransferCard
           progress={state.progress}
           bytesPerSecond={state.bytesPerSecond}
-          onPause={state.folderProgress || state.folderRestoreProgress ? undefined : drive.pause}
+          onPause={state.folderRestoreProgress ? undefined : drive.pause}
         />
       )}
       {section === 'about' ? (

@@ -151,12 +151,53 @@ test('uploads multiple parts, searches and restores exactly the original bytes',
   );
 });
 
-test('pauses a large folder file check in a worker and reuses the completed copy', async ({
+test('keeps folder progress height stable, pauses a worker and reuses the copy', async ({
   page,
-  isMobile,
 }) => {
-  test.skip(isMobile, 'Folder backup uses the desktop directory picker.');
   await page.addInitScript(() => {
+    function waitFor(event: string): Promise<void> {
+      return new Promise((resolve) => {
+        window.addEventListener(
+          event,
+          () => {
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
+
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- Invoked with the original handle below.
+    const getFile = FileSystemFileHandle.prototype.getFile;
+    let holdFirstRead = true;
+    FileSystemFileHandle.prototype.getFile = async function (
+      this: FileSystemFileHandle,
+    ): Promise<File> {
+      if (holdFirstRead && this.name === 'archive.bin') {
+        holdFirstRead = false;
+        await waitFor('resume-test-folder-read');
+      }
+      return getFile.call(this);
+    };
+
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- Invoked with the original blob below.
+    const stream = Blob.prototype.stream;
+    let holdFirstPart = true;
+    Blob.prototype.stream = function (this: Blob): ReadableStream<Uint8Array<ArrayBuffer>> {
+      if (!holdFirstPart || this.size !== 1024 * 1024) {
+        return stream.call(this);
+      }
+      holdFirstPart = false;
+      const readPart = this.arrayBuffer.bind(this);
+      return new ReadableStream({
+        async start(controller): Promise<void> {
+          await waitFor('resume-test-part-check');
+          controller.enqueue(new Uint8Array(await readPart()));
+          controller.close();
+        },
+      });
+    };
+
     const NativeWorker = window.Worker;
     let holdFirstHash = true;
     window.Worker = class extends NativeWorker {
@@ -187,8 +228,31 @@ test('pauses a large folder file check in a worker and reuses the completed copy
   await page.getByRole('button', { name: 'Попробовать демо' }).click();
   await page.getByRole('button', { name: 'Выбрать папку' }).click();
   const save = page.getByRole('button', { name: 'Сохранить папку' });
-  const [worker] = await Promise.all([page.waitForEvent('worker'), save.click()]);
-  await expect(page.getByRole('progressbar', { name: 'Проверяем содержимое файла' })).toBeVisible();
+  const card = page.getByRole('region', { name: 'Копирование папки' });
+  const layout = (): Promise<{ readonly height: number; readonly panelTop: number }> =>
+    card.evaluate((element) => {
+      const heading = document.getElementById('folder-backup-title');
+      if (!heading) {
+        throw new Error('Expected the folder backup panel');
+      }
+      return {
+        height: element.getBoundingClientRect().height,
+        panelTop: heading.getBoundingClientRect().top + window.scrollY,
+      };
+    });
+
+  await save.click();
+  await expect(card.getByText('Проверяем копии и сохраняем файлы')).toBeVisible();
+  await expect(card.getByRole('progressbar')).toHaveCount(0);
+  const beforeProgress = await layout();
+  const [worker] = await Promise.all([
+    page.waitForEvent('worker'),
+    page.evaluate(() => {
+      window.dispatchEvent(new Event('resume-test-folder-read'));
+    }),
+  ]);
+  await expect(card.getByRole('progressbar', { name: 'Проверяем содержимое файла' })).toBeVisible();
+  expect(await layout()).toEqual(beforeProgress);
   await Promise.all([
     worker.waitForEvent('close'),
     page.getByRole('button', { name: 'Приостановить бэкап папки' }).click(),
@@ -196,6 +260,12 @@ test('pauses a large folder file check in a worker and reuses the completed copy
   await expect(page.getByRole('status')).toContainText('Копирование папки приостановлено.');
 
   await Promise.all([page.waitForEvent('worker'), save.click()]);
+  await expect(card.getByRole('progressbar', { name: 'Проверяем исходный файл' })).toBeVisible();
+  expect(await layout()).toEqual(beforeProgress);
+  await expect(page.getByRole('region', { name: 'Текущая передача' })).toHaveCount(0);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('resume-test-part-check'));
+  });
   await expect(page.getByRole('status')).toContainText(
     'Копия папки сохранена. Загружено файлов: 1.',
   );
