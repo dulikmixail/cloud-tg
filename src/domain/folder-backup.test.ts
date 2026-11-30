@@ -150,6 +150,7 @@ describe('folder backup', () => {
     );
     const before = await app.latest();
     const manifest = await app.manifest();
+    const checkAvailability = vi.spyOn(app.transport, 'availableBackups');
 
     await expect(
       app.run(
@@ -161,6 +162,11 @@ describe('folder backup', () => {
       ),
     ).resolves.toEqual({ uploaded: 2, reused: 1, saved: true });
 
+    expect(checkAvailability).toHaveBeenCalledOnce();
+    expect(checkAvailability).toHaveBeenCalledWith(
+      manifest.files.slice(0, 2),
+      expect.any(AbortSignal),
+    );
     const after = await app.manifest();
     expect(after.files.map((file) => file.path)).toEqual(['a.txt', 'b.txt', 'c.txt']);
     expect(after.files[0]?.backup.id).not.toBe(manifest.files[0]?.backup.id);

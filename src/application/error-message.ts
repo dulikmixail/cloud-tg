@@ -7,7 +7,7 @@ export function errorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
   const flood = /FLOOD(?:_PREMIUM)?_WAIT[_ ](\d+)/u.exec(message);
   if (flood?.[1]) {
-    return `Telegram ограничил запросы. Повторите через ${flood[1]} с. Загрузка сохранена.`;
+    return `Telegram ограничил запросы. Повторите операцию через ${flood[1]} с.`;
   }
   if (/PHONE_CODE_(INVALID|EXPIRED)/u.test(message)) {
     return 'Код неверный или истёк. Проверьте код или начните вход заново.';

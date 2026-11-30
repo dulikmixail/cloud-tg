@@ -101,8 +101,11 @@ export async function backupFolder(
     onFolder(await transport.commitFolder(draft, signal));
   }
 
-  const previousFiles = new Map(previous?.files.map((file) => [file.path, file]));
-  const available = await transport.availableBackups(previous?.files ?? [], signal);
+  const currentPaths = new Set(source.files.map(({ path }) => path));
+  const previousFiles = new Map(
+    previous?.files.filter(({ path }) => currentPaths.has(path)).map((file) => [file.path, file]),
+  );
+  const available = await transport.availableBackups([...previousFiles.values()], signal);
   const candidates = new Map<string, CatalogEntry[]>();
   if (latest) {
     const entries = await transport.listBackups(signal, id);

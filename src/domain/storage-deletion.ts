@@ -23,11 +23,14 @@ export interface DeletionCounts {
   readonly folders: number;
 }
 
+export type DeletionWait = (remainingSeconds: number | undefined) => void;
+
 export interface PreparedDeletion {
   readonly counts: DeletionCounts;
   remove(
     signal: AbortSignal,
     onDeleted: (count: number) => void,
+    onWait?: DeletionWait,
   ): Promise<{ readonly deleted: number; readonly messageIds: readonly number[] }>;
 }
 

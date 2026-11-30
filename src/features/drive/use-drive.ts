@@ -10,9 +10,9 @@ import { MEBIBYTE } from '@/domain/constants';
 import { assertNotAborted, isAbort } from '@/domain/errors';
 import type { FolderBackupProgress, FolderTarget } from '@/domain/folder-backup';
 import { backupFolder } from '@/domain/folder-backup';
-import type { FolderCatalogEntry } from '@/domain/folder-manifest';
+import type { FolderCatalogEntry, FolderFile } from '@/domain/folder-manifest';
 import type { FolderRestoreProgress, FolderRestoreSummary } from '@/domain/folder-restore';
-import { restoreFolder } from '@/domain/folder-restore';
+import { loadFolderFileManifest, restoreFolder } from '@/domain/folder-restore';
 import type { CatalogEntry } from '@/domain/manifest';
 import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
@@ -76,6 +76,7 @@ export interface DriveActions {
   readonly selectFolderTarget: (id: string) => void;
   readonly saveFolder: () => void;
   readonly restoreFolder: (entry: FolderCatalogEntry) => void;
+  readonly restoreFolderFile: (file: FolderFile) => void;
   readonly restore: (entry: CatalogEntry) => void;
   readonly exportManifest: (entry: CatalogEntry) => void;
   readonly deleteBackups: (entries: readonly CatalogEntry[]) => void;
@@ -568,7 +569,7 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
-  async function performRestore(entry: CatalogEntry): Promise<void> {
+  async function performRestore(entry: CatalogEntry, folderFile?: FolderFile): Promise<void> {
     const controller = begin();
     if (!controller) {
       return;
@@ -577,12 +578,15 @@ export function useDrive(session: AppSession): DriveActions {
     let sink: Awaited<ReturnType<typeof chooseDownloadSink>> | undefined;
     try {
       sink = await chooseDownloadSink(entry.name, entry.size);
-      const manifest = await session.transport.loadManifest(entry, controller.signal);
+      const manifest = folderFile
+        ? await loadFolderFileManifest(folderFile, session.transport, controller.signal)
+        : await session.transport.loadManifest(entry, controller.signal);
       const destination = sink;
       sink = undefined;
       await restoreBackup(manifest, session.transport, destination, {
         signal: controller.signal,
         onProgress: updateProgress,
+        ...(folderFile ? { expectedSha256: folderFile.sha256 } : {}),
       });
       if (mounted.current) {
         setState((current) => ({
@@ -687,12 +691,25 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
+  function showDeletionProgress(progress: string, remaining?: number): void {
+    if (mounted.current) {
+      setState((current) => ({
+        ...current,
+        deletionProgress:
+          remaining === undefined
+            ? progress
+            : `Telegram ограничил запросы. Продолжим через ${String(remaining)} с.`,
+      }));
+    }
+  }
+
   async function prepareDeletion(scope: DeletionScope): Promise<void> {
     const controller = begin();
     if (!controller) {
       return;
     }
-    setState((current) => ({ ...current, deletionProgress: 'Проверяем документы для удаления…' }));
+    const progress = 'Проверяем документы для удаления…';
+    showDeletionProgress(progress);
     let plan: StorageDeletionPlan | undefined;
     try {
       plan = await prepareStorageDeletion(
@@ -700,6 +717,9 @@ export function useDrive(session: AppSession): DriveActions {
         session.transport,
         session.checkpoints,
         controller.signal,
+        (remaining) => {
+          showDeletionProgress(progress, remaining);
+        },
       );
     } catch (error) {
       if (mounted.current) {
@@ -735,27 +755,34 @@ export function useDrive(session: AppSession): DriveActions {
       return;
     }
     const total = plan.counts.parts + plan.counts.files + plan.counts.folders;
+    const initialProgress =
+      total === 0 ? 'Очищаем записи прогресса…' : 'Сверяем подтверждённые документы…';
     setState((current) => ({
       ...current,
       deletionPlan: undefined,
-      deletionProgress:
-        total === 0 ? 'Очищаем записи прогресса…' : 'Сверяем подтверждённые документы…',
+      deletionProgress: initialProgress,
       folderSelection: undefined,
       folderRestoreReport: undefined,
     }));
     let deleted = 0;
+    function showProgress(remaining?: number): void {
+      const progress =
+        deleted === 0
+          ? initialProgress
+          : `Удалено ${String(deleted)} из ${String(total)} документов`;
+      showDeletionProgress(progress, remaining);
+    }
     let result: Awaited<ReturnType<StorageDeletionPlan['run']>> | undefined;
     let failure: unknown;
     try {
-      result = await plan.run(controller.signal, (count) => {
-        deleted = count;
-        if (mounted.current && total > 0) {
-          setState((current) => ({
-            ...current,
-            deletionProgress: `Удалено ${String(count)} из ${String(total)} документов`,
-          }));
-        }
-      });
+      result = await plan.run(
+        controller.signal,
+        (count) => {
+          deleted = count;
+          showProgress();
+        },
+        showProgress,
+      );
     } catch (error) {
       failure = error;
     }
@@ -836,6 +863,9 @@ export function useDrive(session: AppSession): DriveActions {
     },
     restoreFolder(entry): void {
       performFolderRestore(entry).catch(reportError);
+    },
+    restoreFolderFile(file): void {
+      performRestore(file.backup, file).catch(reportError);
     },
     restore(entry): void {
       performRestore(entry).catch(reportError);

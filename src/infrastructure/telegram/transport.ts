@@ -22,11 +22,12 @@ import { metadataFromManifest, parseManifest } from '@/domain/manifest';
 import type {
   BackupReference,
   BackupTransport,
+  ByteRange,
   Checkpoint,
   FindPartRequest,
   UploadPartRequest,
 } from '@/domain/ports';
-import type { DeletionScope, PreparedDeletion } from '@/domain/storage-deletion';
+import type { DeletionScope, DeletionWait, PreparedDeletion } from '@/domain/storage-deletion';
 
 import {
   folderCaption,
@@ -401,14 +402,25 @@ export class TelegramTransport implements BackupTransport {
     scope: DeletionScope,
     checkpoints: readonly Checkpoint[],
     signal: AbortSignal,
+    onWait?: DeletionWait,
   ): Promise<PreparedDeletion> {
-    return prepareTelegramDeletion(scope, checkpoints, signal, {
-      scoped: (operationSignal) => this.scoped(operationSignal),
-      loadFolder: (entry, operationSignal) => this.loadFolderManifest(entry, operationSignal),
-    });
+    return prepareTelegramDeletion(
+      scope,
+      checkpoints,
+      signal,
+      {
+        scoped: (operationSignal) => this.scoped(operationSignal),
+        loadFolder: (entry, operationSignal) => this.loadFolderManifest(entry, operationSignal),
+      },
+      onWait,
+    );
   }
 
-  public async *downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array> {
+  public async *downloadPart(
+    part: Part,
+    signal: AbortSignal,
+    range?: ByteRange,
+  ): AsyncIterable<Uint8Array> {
     const message = await this.getDocument(part.messageId, signal);
     const media = message.media;
     if (media?.type !== 'document' || media.fileSize !== part.size) {
@@ -416,14 +428,18 @@ export class TelegramTransport implements BackupTransport {
     }
     const controller = new AbortController();
     const combined = AbortSignal.any([signal, controller.signal]);
+    const partSize = range ? 64 : 512;
+    const blockSize = partSize * 1024;
+    let position = range ? Math.floor(range.start / blockSize) * blockSize : 0;
     // The iterable alone eagerly buffers downloads; a Web Stream supplies backpressure.
     const reader = this.scoped(combined)
       .downloadAsStream(media, {
         abortSignal: combined,
-        highWaterMark: 2 * MEBIBYTE,
-        partSize: 512,
+        highWaterMark: range ? blockSize : 2 * MEBIBYTE,
+        partSize,
         fileSize: part.size,
         stallTimeout: 60_000,
+        ...(range ? { offset: position } : {}),
       })
       .getReader();
     try {
@@ -433,7 +449,18 @@ export class TelegramTransport implements BackupTransport {
         if (result.done) {
           break;
         }
-        yield result.value;
+        const bytes = result.value;
+        if (range) {
+          const start = Math.max(0, range.start - position);
+          const end = Math.min(bytes.byteLength, range.end - position);
+          position += bytes.byteLength;
+          yield bytes.subarray(start, end);
+          if (position >= range.end) {
+            break;
+          }
+        } else {
+          yield bytes;
+        }
       }
     } finally {
       controller.abort();

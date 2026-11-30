@@ -4,7 +4,7 @@ import { MAX_CHUNK_SIZE, MAX_PARTS } from './constants';
 import type { FolderCatalogEntry, FolderManifest } from './folder-manifest';
 import type { CatalogEntry, Manifest, Part } from './manifest';
 import { folderFileOriginSchema, partSchema } from './manifest';
-import type { DeletionScope, PreparedDeletion } from './storage-deletion';
+import type { DeletionScope, DeletionWait, PreparedDeletion } from './storage-deletion';
 
 export const checkpointSchema = z
   .strictObject({
@@ -76,6 +76,12 @@ export interface BackupReference {
   readonly parts: readonly Part[];
 }
 
+export interface ByteRange {
+  readonly start: number;
+  /** Exclusive byte offset. */
+  readonly end: number;
+}
+
 export interface BackupTransport {
   readonly accountId: string;
   listBackups(signal: AbortSignal, folderId?: string): Promise<readonly CatalogEntry[]>;
@@ -90,8 +96,9 @@ export interface BackupTransport {
     scope: DeletionScope,
     checkpoints: readonly Checkpoint[],
     signal: AbortSignal,
+    onWait?: DeletionWait,
   ): Promise<PreparedDeletion>;
-  downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array>;
+  downloadPart(part: Part, signal: AbortSignal, range?: ByteRange): AsyncIterable<Uint8Array>;
   listFolders(signal: AbortSignal): Promise<readonly FolderCatalogEntry[]>;
   loadFolderManifest(entry: FolderCatalogEntry, signal: AbortSignal): Promise<FolderManifest>;
   commitFolder(manifest: FolderManifest, signal: AbortSignal): Promise<FolderCatalogEntry>;

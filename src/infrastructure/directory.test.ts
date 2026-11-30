@@ -68,6 +68,34 @@ describe('local folder picker', () => {
     expect(scan.files.map(({ path }) => path)).toEqual(['.env']);
   });
 
+  it('skips AppleDouble files by their signature and preserves ordinary underscore names', async () => {
+    const header = new Uint8Array([0, 5, 0x16, 7, 0, 2, 0, 0]);
+    const metadata = new File([header, new Uint8Array(4096)], '._photo.png');
+    const slice = vi.spyOn(metadata, 'slice');
+    const userFile = new File(['my notes'], '._notes.txt');
+    const readUserFile = vi.fn().mockResolvedValue(userFile);
+    const readUnderscore = vi.fn().mockResolvedValue(new File([header], '_notes.txt'));
+    const root = directory('SSD', [
+      ['._notes.txt', { kind: 'file', getFile: readUserFile }],
+      ['_notes.txt', { kind: 'file', getFile: readUnderscore }],
+      [
+        'photos',
+        directory('photos', [
+          ['._photo.png', { kind: 'file', getFile: vi.fn().mockResolvedValue(metadata) }],
+        ]),
+      ],
+    ]);
+
+    const scan = await scanDirectory(root, new AbortController().signal);
+
+    expect(scan.files.map(({ path }) => path)).toEqual(['._notes.txt', '_notes.txt']);
+    expect(scan.directories).toEqual(['photos']);
+    expect(slice).toHaveBeenCalledWith(0, 4);
+    expect(readUnderscore).not.toHaveBeenCalled();
+    expect(await scan.files[0]?.open()).toBe(userFile);
+    expect(readUserFile).toHaveBeenCalledOnce();
+  });
+
   it('reports the path to an unreadable subdirectory', async () => {
     const unreadable = {
       kind: 'directory',

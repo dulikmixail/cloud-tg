@@ -11,6 +11,7 @@ import { metadataFromManifest, parseManifest } from '@/domain/manifest';
 import type {
   BackupReference,
   BackupTransport,
+  ByteRange,
   Checkpoint,
   CheckpointInspection,
   CheckpointStore,
@@ -263,12 +264,17 @@ export class DemoTransport implements BackupTransport {
     };
   }
 
-  public async *downloadPart(part: Part, signal: AbortSignal): AsyncIterable<Uint8Array> {
+  public async *downloadPart(
+    part: Part,
+    signal: AbortSignal,
+    range?: ByteRange,
+  ): AsyncIterable<Uint8Array> {
     const data = this.parts.get(part.messageId);
     if (!data) {
       throw new BackupError('MISSING_PART', 'Часть файла не найдена.');
     }
-    const reader = data.blob.stream().getReader();
+    const blob = range ? data.blob.slice(range.start, range.end) : data.blob;
+    const reader = blob.stream().getReader();
     try {
       for (;;) {
         assertNotAborted(signal);

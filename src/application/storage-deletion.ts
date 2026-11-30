@@ -1,6 +1,6 @@
 import { assertNotAborted } from '@/domain/errors';
 import type { BackupTransport, CheckpointStore } from '@/domain/ports';
-import type { DeletionCounts, DeletionScope } from '@/domain/storage-deletion';
+import type { DeletionCounts, DeletionScope, DeletionWait } from '@/domain/storage-deletion';
 
 export interface StorageDeletionPlan {
   readonly scope: DeletionScope;
@@ -10,6 +10,7 @@ export interface StorageDeletionPlan {
   run(
     signal: AbortSignal,
     onDeleted: (count: number) => void,
+    onWait?: DeletionWait,
   ): Promise<{
     readonly deleted: number;
     readonly messageIds: readonly number[];
@@ -23,6 +24,7 @@ export async function prepareStorageDeletion(
   transport: BackupTransport,
   store: CheckpointStore,
   signal: AbortSignal,
+  onWait?: DeletionWait,
 ): Promise<StorageDeletionPlan> {
   const inspection = await store.inspect(transport.accountId).catch(() => undefined);
   assertNotAborted(signal);
@@ -36,16 +38,16 @@ export async function prepareStorageDeletion(
       checkpointIds.add(item.id);
     }
   }
-  const remote = await transport.prepareDeletion(scope, valid, signal);
+  const remote = await transport.prepareDeletion(scope, valid, signal, onWait);
   assertNotAborted(signal);
   return {
     scope,
     counts: remote.counts,
     checkpointCount: checkpointIds.size,
     checkpointsUnavailable: inspection === undefined,
-    async run(deleteSignal, onDeleted): ReturnType<StorageDeletionPlan['run']> {
+    async run(deleteSignal, onDeleted, onWait): ReturnType<StorageDeletionPlan['run']> {
       assertNotAborted(deleteSignal);
-      const result = await remote.remove(deleteSignal, onDeleted);
+      const result = await remote.remove(deleteSignal, onDeleted, onWait);
       let clearedCheckpoints = 0;
       // Keep upload ownership available if the remote deletion stopped partway.
       for (const id of checkpointIds) {

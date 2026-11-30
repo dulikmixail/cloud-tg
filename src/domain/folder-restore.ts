@@ -1,7 +1,8 @@
 import { assertNotAborted, BackupError } from './errors';
-import type { FolderManifest } from './folder-manifest';
+import type { FolderFile, FolderManifest } from './folder-manifest';
 import { parentDirectoryPath } from './folder-manifest';
 import { hashBlob } from './hashing';
+import type { Manifest } from './manifest';
 import type { BackupTransport, DownloadSink, TransferProgress } from './ports';
 import { restoreBackup } from './restore';
 
@@ -39,6 +40,18 @@ interface FolderRestoreOptions {
   readonly signal: AbortSignal;
   readonly onProgress: (progress: FolderRestoreProgress) => void;
   readonly onTransferProgress: (progress: TransferProgress) => void;
+}
+
+export async function loadFolderFileManifest(
+  file: FolderFile,
+  transport: BackupTransport,
+  signal: AbortSignal,
+): Promise<Manifest> {
+  const description = await transport.loadManifest(file.backup, signal);
+  if (JSON.stringify(description.parts) !== JSON.stringify(file.parts)) {
+    throw new BackupError('INVALID_DATA', 'Части файла не совпадают с манифестом папки.');
+  }
+  return description;
 }
 
 export async function restoreFolder(
@@ -99,10 +112,7 @@ export async function restoreFolder(
           continue;
         }
 
-        const description = await transport.loadManifest(backup, signal);
-        if (JSON.stringify(description.parts) !== JSON.stringify(file.parts)) {
-          throw new BackupError('INVALID_DATA', 'Части файла не совпадают с манифестом папки.');
-        }
+        const description = await loadFolderFileManifest(file, transport, signal);
         assertNotAborted(signal);
         const sink = await destination.openFile(path, signal);
         await restoreBackup(description, transport, sink, {

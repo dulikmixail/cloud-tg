@@ -1,4 +1,4 @@
-import { FolderClosed, RefreshCw, Trash2 } from 'lucide-react';
+import { FolderClosed, FolderOpen, RefreshCw, Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
 
 import { formatDate } from '@/components/format';
@@ -14,6 +14,7 @@ export function FolderRestorePanel({
   supported,
   busy,
   onRefresh,
+  onBrowse,
   onRestore,
   onDelete,
 }: {
@@ -22,6 +23,7 @@ export function FolderRestorePanel({
   readonly supported: boolean | undefined;
   readonly busy: boolean;
   readonly onRefresh: () => void;
+  readonly onBrowse: (entry: FolderCatalogEntry) => void;
   readonly onRestore: (entry: FolderCatalogEntry) => void;
   readonly onDelete: (entry: FolderCatalogEntry) => void;
 }): JSX.Element {
@@ -31,7 +33,9 @@ export function FolderRestorePanel({
       <div className="folder-backup-header">
         <div className="section-heading">
           <FolderClosed size={19} aria-hidden="true" />
-          <h2 id="folder-restore-title">Мои бэкапы</h2>
+          <h2 id="folder-restore-title" tabIndex={-1}>
+            Мои бэкапы
+          </h2>
         </div>
         <button
           type="button"
@@ -83,17 +87,31 @@ export function FolderRestorePanel({
                 </div>
                 <div className="folder-backup-actions">
                   {entry.fileCount !== null && (
-                    <button
-                      type="button"
-                      className="button button-secondary button-small"
-                      aria-label={`Восстановить папку ${entry.name} · ${entry.id.slice(0, 8)}`}
-                      disabled={busy || catalog.loading || supported !== true}
-                      onClick={() => {
-                        onRestore(entry);
-                      }}
-                    >
-                      Восстановить папку
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        aria-label={`Открыть папку ${entry.name} · ${entry.id.slice(0, 8)}`}
+                        disabled={busy || catalog.loading}
+                        onClick={() => {
+                          onBrowse(entry);
+                        }}
+                      >
+                        <FolderOpen size={16} aria-hidden="true" />
+                        Открыть папку
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-secondary button-small"
+                        aria-label={`Восстановить папку ${entry.name} · ${entry.id.slice(0, 8)}`}
+                        disabled={busy || catalog.loading || supported !== true}
+                        onClick={() => {
+                          onRestore(entry);
+                        }}
+                      >
+                        Восстановить папку
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"

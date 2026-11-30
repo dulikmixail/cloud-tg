@@ -9,6 +9,8 @@ const MACOS_VOLUME_METADATA_DIRECTORIES = new Set([
   '.Trashes',
   '.fseventsd',
 ]);
+const APPLE_DOUBLE_MAGIC = 0x00051607;
+const APPLE_DOUBLE_MAGIC_SIZE = 4;
 
 declare global {
   interface Window {
@@ -44,6 +46,17 @@ export async function chooseDirectory(
   }
 }
 
+async function readSourceFile<T>(path: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    throw new BackupError(
+      'BROWSER',
+      `Не удалось прочитать «${path}». Проверьте подключение диска и доступ к файлу.`,
+    );
+  }
+}
+
 export async function scanDirectory(
   directory: FileSystemDirectoryHandle,
   signal: AbortSignal,
@@ -72,21 +85,26 @@ export async function scanDirectory(
         if (child.kind === 'directory') {
           directories.push(path);
           await walk(child, path);
-        } else {
-          files.push({
-            path,
-            async open(): Promise<File> {
-              try {
-                return await child.getFile();
-              } catch {
-                throw new BackupError(
-                  'BROWSER',
-                  `Не удалось прочитать «${path}». Проверьте подключение диска и доступ к файлу.`,
-                );
-              }
-            },
-          });
+          continue;
         }
+
+        let open = (): Promise<File> => readSourceFile(path, () => child.getFile());
+        if (name.startsWith('._')) {
+          const file = await open();
+          assertNotAborted(signal);
+          const signature = await readSourceFile(path, () =>
+            file.slice(0, APPLE_DOUBLE_MAGIC_SIZE).arrayBuffer(),
+          );
+          assertNotAborted(signal);
+          if (
+            signature.byteLength === APPLE_DOUBLE_MAGIC_SIZE &&
+            new DataView(signature).getUint32(0) === APPLE_DOUBLE_MAGIC
+          ) {
+            continue;
+          }
+          open = (): Promise<File> => Promise.resolve(file);
+        }
+        files.push({ path, open });
       }
     } catch (error) {
       assertNotAborted(signal);

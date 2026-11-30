@@ -6,7 +6,7 @@ import type { Manifest } from './manifest';
 import type { BackupTransport, DownloadSink, TransferProgress } from './ports';
 
 export async function restoreBackup(
-  manifest: Manifest,
+  manifest: Pick<Manifest, 'name' | 'size' | 'parts'>,
   transport: BackupTransport,
   sink: DownloadSink,
   options: {

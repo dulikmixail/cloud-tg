@@ -28,12 +28,14 @@ import { StorageDeleteDialog } from '@/components/storage-delete-dialog';
 import { TransferCard } from '@/components/transfer-card';
 import { UploadLimitDialog } from '@/components/upload-limit-dialog';
 import { MEMORY_DOWNLOAD_LIMIT } from '@/domain/constants';
+import type { FolderCatalogEntry } from '@/domain/folder-manifest';
 import type { CatalogEntry } from '@/domain/manifest';
 import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities';
 
 import type { Filter } from './file-filter';
 import { matchesFilter } from './file-filter';
 import { FolderBackupPanel, FolderBackupStatus } from './folder-backup-panel';
+import { FolderBrowser } from './folder-browser';
 import { FolderRestorePanel, FolderRestoreStatus } from './folder-restore-panel';
 import { useDrive } from './use-drive';
 
@@ -55,6 +57,7 @@ export function Workspace({
   const drive = useDrive(session);
   const { state } = drive;
   const [section, setSection] = useState<Section>('files');
+  const [browsedFolder, setBrowsedFolder] = useState<FolderCatalogEntry>();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState('newest');
@@ -66,6 +69,7 @@ export function Workspace({
   );
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = state.transferring || sessionBusy;
+  const folderView = section === 'files' ? browsedFolder : undefined;
   const browserReady = Boolean(
     capabilities?.secureContext &&
     capabilities.webCrypto &&
@@ -77,19 +81,21 @@ export function Workspace({
     canUpload && capabilities?.directoryPicker === true && !state.folderCatalog.loading;
   const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
   const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
-  const entries = state.entries
-    .filter(
-      (entry) =>
-        entry.name.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')) &&
-        matchesFilter(entry.name, filter),
-    )
-    .toSorted((a, b) =>
-      sort === 'name'
-        ? a.name.localeCompare(b.name, 'ru')
-        : sort === 'size'
-          ? b.size - a.size
-          : b.createdAt.localeCompare(a.createdAt),
-    );
+  const entries = folderView
+    ? []
+    : state.entries
+        .filter(
+          (entry) =>
+            entry.name.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')) &&
+            matchesFilter(entry.name, filter),
+        )
+        .toSorted((a, b) =>
+          sort === 'name'
+            ? a.name.localeCompare(b.name, 'ru')
+            : sort === 'size'
+              ? b.size - a.size
+              : b.createdAt.localeCompare(a.createdAt),
+        );
   const selectedEntries = state.entries.filter(
     (entry) => !entry.folder && selectedIds.has(entry.id),
   );
@@ -125,7 +131,15 @@ export function Workspace({
 
   function chooseFolder(): void {
     setSection('files');
+    setBrowsedFolder(undefined);
     drive.chooseFolder();
+  }
+
+  function backToFolderCatalog(): void {
+    setBrowsedFolder(undefined);
+    requestAnimationFrame(() => {
+      document.getElementById('folder-restore-title')?.focus();
+    });
   }
 
   function submitFiles(files: readonly File[]): void {
@@ -146,7 +160,12 @@ export function Workspace({
     <Shell
       session={session}
       section={section}
-      onNavigate={setSection}
+      onNavigate={(nextSection) => {
+        setSection(nextSection);
+        if (nextSection === 'files') {
+          setBrowsedFolder(undefined);
+        }
+      }}
       onConnect={onConnect}
       onLogout={onLogout}
       busy={busy || state.loading}
@@ -183,37 +202,39 @@ export function Workspace({
           </button>
         </div>
       )}
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">ВАШЕ ЛИЧНОЕ ОБЛАКО</span>
-          <h1>
-            {section === 'files'
-              ? 'Мой диск'
-              : section === 'transfers'
-                ? 'Передачи'
-                : 'Как это работает'}
-            <span className="heading-dot">.</span>
-          </h1>
-          <p>
-            {section === 'files'
-              ? 'Всё важное — в одном месте.'
-              : section === 'transfers'
-                ? 'Каждая часть на своём месте.'
-                : 'От первой загрузки до восстановления.'}
-          </p>
+      {!folderView && (
+        <div className="page-heading">
+          <div>
+            <span className="eyebrow">ВАШЕ ЛИЧНОЕ ОБЛАКО</span>
+            <h1>
+              {section === 'files'
+                ? 'Мой диск'
+                : section === 'transfers'
+                  ? 'Передачи'
+                  : 'Как это работает'}
+              <span className="heading-dot">.</span>
+            </h1>
+            <p>
+              {section === 'files'
+                ? 'Всё важное — в одном месте.'
+                : section === 'transfers'
+                  ? 'Каждая часть на своём месте.'
+                  : 'От первой загрузки до восстановления.'}
+            </p>
+          </div>
+          {section !== 'about' && (
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={chooseFiles}
+              disabled={busy || state.loading || !canUpload}
+            >
+              <Plus size={18} aria-hidden="true" />
+              Загрузить файлы
+            </button>
+          )}
         </div>
-        {section !== 'about' && (
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={chooseFiles}
-            disabled={busy || state.loading || !canUpload}
-          >
-            <Plus size={18} aria-hidden="true" />
-            Загрузить файлы
-          </button>
-        )}
-      </div>
+      )}
       {(state.error ?? state.notice) && (
         <div
           className={state.error ? 'message message-error' : 'message message-success'}
@@ -235,7 +256,7 @@ export function Workspace({
           <span>{state.checkpointWarning}</span>
         </div>
       )}
-      <BrowserReadiness capabilities={capabilities} />
+      {!folderView && <BrowserReadiness capabilities={capabilities} />}
       {state.deletionProgress && (
         <div className="message" role="status">
           <span>{state.deletionProgress}</span>
@@ -277,6 +298,15 @@ export function Workspace({
           canChooseFolder={canChooseFolder}
           onForget={drive.forgetCheckpoint}
           busy={busy || !canUpload}
+        />
+      ) : folderView ? (
+        <FolderBrowser
+          key={folderView.messageId}
+          entry={folderView}
+          transport={session.transport}
+          busy={busy}
+          onBack={backToFolderCatalog}
+          onDownload={drive.restoreFolderFile}
         />
       ) : (
         <>
@@ -369,6 +399,7 @@ export function Workspace({
             supported={capabilities?.directoryPicker}
             busy={busy}
             onRefresh={drive.refreshFolders}
+            onBrowse={setBrowsedFolder}
             onRestore={drive.restoreFolder}
             onDelete={(entry) => {
               drive.prepareDeletion({ kind: 'folder', id: entry.id, name: entry.name });

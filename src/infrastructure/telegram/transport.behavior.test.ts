@@ -42,6 +42,35 @@ describe('Telegram file adapter', () => {
     expect(client.downloadAsStream).toHaveBeenCalledWith(media, expect.any(Object));
   });
 
+  it('seeks to an aligned offset and stops after the requested bytes', async () => {
+    const offset = 64 * 1024;
+    const media = { type: 'document', fileSize: 3 * offset };
+    const cancel = vi.fn();
+    const client = {
+      withParams: vi.fn().mockReturnThis(),
+      getMessages: vi.fn().mockResolvedValue([{ id: 42, media }]),
+      downloadAsStream: vi.fn().mockReturnValue(
+        new ReadableStream<Uint8Array>({
+          start(controller): void {
+            controller.enqueue(new Uint8Array([1, 2, 3, 4, 5]));
+          },
+          cancel,
+        }),
+      ),
+    };
+    const transport = new TelegramTransport(client as unknown as TelegramClient, 'account');
+    const part = { index: 0, size: media.fileSize, sha256: 'a'.repeat(64), messageId: 42 };
+
+    expect(
+      await collect(transport.downloadPart(part, signal(), { start: offset + 1, end: offset + 4 })),
+    ).toEqual([new Uint8Array([2, 3, 4])]);
+    expect(client.downloadAsStream).toHaveBeenCalledWith(
+      media,
+      expect.objectContaining({ offset, partSize: 64 }),
+    );
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('reports a vanished message and preserves network failures', async () => {
     const client = {
       withParams: vi.fn().mockReturnThis(),
