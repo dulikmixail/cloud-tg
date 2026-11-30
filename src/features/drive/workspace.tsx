@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { JSX } from 'react';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import type { AppSession } from '@/application/session';
 import { About } from '@/components/about';
@@ -21,8 +21,10 @@ import type { Section } from '@/components/app-shell';
 import { Shell } from '@/components/app-shell';
 import { BrowserReadiness } from '@/components/browser-readiness';
 import { DeleteDialog } from '@/components/delete-dialog';
+import { createThumbnailLoader, FilePreviewDialog } from '@/components/file-preview';
 import { FileTable } from '@/components/file-table';
 import { formatBytes } from '@/components/format';
+import { Pagination } from '@/components/pagination';
 import { PendingUploads } from '@/components/pending-uploads';
 import { StorageDeleteDialog } from '@/components/storage-delete-dialog';
 import { TransferCard } from '@/components/transfer-card';
@@ -38,6 +40,8 @@ import { FolderBackupPanel, FolderBackupStatus } from './folder-backup-panel';
 import { FolderBrowser } from './folder-browser';
 import { FolderRestorePanel, FolderRestoreStatus } from './folder-restore-panel';
 import { useDrive } from './use-drive';
+
+const FILES_PER_PAGE = 25;
 
 interface WorkspaceProps {
   readonly session: AppSession;
@@ -61,6 +65,8 @@ export function Workspace({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState('newest');
+  const [requestedPage, setPage] = useState(0);
+  const [previewFile, setPreviewFile] = useState<CatalogEntry>();
   const [dragging, setDragging] = useState(false);
   const [pendingUploadFiles, setPendingUploadFiles] = useState<readonly File[] | undefined>();
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -68,6 +74,11 @@ export function Workspace({
     undefined,
   );
   const fileInput = useRef<HTMLInputElement>(null);
+  const filesHeading = useRef<HTMLHeadingElement>(null);
+  const loadThumbnail = useMemo(
+    () => createThumbnailLoader(session.transport),
+    [session.transport],
+  );
   const busy = state.transferring || sessionBusy;
   const folderView = section === 'files' ? browsedFolder : undefined;
   const browserReady = Boolean(
@@ -81,21 +92,31 @@ export function Workspace({
     canUpload && capabilities?.directoryPicker === true && !state.folderCatalog.loading;
   const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
   const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
-  const entries = folderView
-    ? []
-    : state.entries
-        .filter(
-          (entry) =>
-            entry.name.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')) &&
-            matchesFilter(entry.name, filter),
-        )
-        .toSorted((a, b) =>
-          sort === 'name'
-            ? a.name.localeCompare(b.name, 'ru')
-            : sort === 'size'
-              ? b.size - a.size
-              : b.createdAt.localeCompare(a.createdAt),
-        );
+  const entries = useMemo(() => {
+    if (folderView) {
+      return [];
+    }
+    const search = query.toLocaleLowerCase('ru');
+    return state.entries
+      .filter(
+        (entry) =>
+          entry.name.toLocaleLowerCase('ru').includes(search) && matchesFilter(entry.name, filter),
+      )
+      .toSorted((a, b) =>
+        sort === 'name'
+          ? a.name.localeCompare(b.name, 'ru')
+          : sort === 'size'
+            ? b.size - a.size
+            : b.createdAt.localeCompare(a.createdAt),
+      );
+  }, [folderView, state.entries, query, filter, sort]);
+  const pageCount = Math.max(1, Math.ceil(entries.length / FILES_PER_PAGE));
+  const page = Math.min(requestedPage, pageCount - 1);
+  if (!folderView && page !== requestedPage) {
+    setPage(page);
+  }
+  const pageStart = page * FILES_PER_PAGE;
+  const visibleEntries = entries.slice(pageStart, pageStart + FILES_PER_PAGE);
   const selectedEntries = state.entries.filter(
     (entry) => !entry.folder && selectedIds.has(entry.id),
   );
@@ -113,7 +134,7 @@ export function Workspace({
   }
 
   function toggleAllVisible(): void {
-    const deletable = entries.filter((entry) => !entry.folder);
+    const deletable = visibleEntries.filter((entry) => !entry.folder);
     setSelectedIds((current) => {
       const next = new Set(current);
       if (deletable.every((entry) => next.has(entry.id))) {
@@ -408,7 +429,9 @@ export function Workspace({
           <section className="files-panel">
             <div className="files-toolbar">
               <div className="section-heading">
-                <h2>Все файлы</h2>
+                <h2 ref={filesHeading} tabIndex={-1}>
+                  Все файлы
+                </h2>
                 <span className="count-badge">{state.entries.length}</span>
               </div>
               <div className="toolbar-controls">
@@ -420,6 +443,7 @@ export function Workspace({
                     value={query}
                     onChange={(event) => {
                       setQuery(event.currentTarget.value);
+                      setPage(0);
                     }}
                   />
                 </label>
@@ -455,7 +479,10 @@ export function Workspace({
                     aria-pressed={filter === value}
                     className={filter === value ? 'filter-tab selected' : 'filter-tab'}
                     onClick={() => {
-                      setFilter(value);
+                      if (filter !== value) {
+                        setFilter(value);
+                        setPage(0);
+                      }
                     }}
                   >
                     {label}
@@ -468,6 +495,7 @@ export function Workspace({
                   value={sort}
                   onChange={(event) => {
                     setSort(event.currentTarget.value);
+                    setPage(0);
                   }}
                 >
                   <option value="newest">Сначала новые</option>
@@ -506,13 +534,15 @@ export function Workspace({
                 <RefreshCw className="spinning" size={25} aria-hidden="true" />
                 <p>Собираем ваш каталог…</p>
               </div>
-            ) : entries.length > 0 ? (
+            ) : visibleEntries.length > 0 ? (
               <FileTable
-                entries={entries}
+                entries={visibleEntries}
                 busy={busy}
                 selectedIds={selectedIds}
+                loadThumbnail={loadThumbnail}
                 onToggleSelected={toggleSelected}
                 onToggleAll={toggleAllVisible}
+                onPreview={setPreviewFile}
                 onRestore={drive.restore}
                 onExport={drive.exportManifest}
                 onDelete={(entry) => {
@@ -534,8 +564,21 @@ export function Workspace({
             )}
             <div className="table-footer">
               <span>
-                {entries.length} из {state.entries.length} файлов
+                {pageCount > 1
+                  ? `${String(pageStart + 1)}–${String(pageStart + visibleEntries.length)} из ${String(entries.length)} файлов`
+                  : `${String(entries.length)} из ${String(state.entries.length)} файлов`}
               </span>
+              {!state.loading && pageCount > 1 && (
+                <Pagination
+                  label="Страницы файлов"
+                  page={page}
+                  pageCount={pageCount}
+                  onChange={(nextPage) => {
+                    setPage(nextPage);
+                    filesHeading.current?.focus();
+                  }}
+                />
+              )}
               <span>
                 <ShieldCheck size={13} aria-hidden="true" />
                 Проверка SHA-256 при восстановлении
@@ -567,6 +610,19 @@ export function Workspace({
             />
           )}
         </>
+      )}
+      {previewFile && (
+        <FilePreviewDialog
+          file={previewFile}
+          transport={session.transport}
+          busy={busy}
+          onClose={() => {
+            setPreviewFile(undefined);
+          }}
+          onDownload={() => {
+            drive.restore(previewFile);
+          }}
+        />
       )}
       {deleteTargets && (
         <DeleteDialog

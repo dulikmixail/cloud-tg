@@ -1,7 +1,7 @@
 import { MEBIBYTE } from '@/domain/constants';
 import { assertNotAborted, BackupError } from '@/domain/errors';
-import type { FolderFile } from '@/domain/folder-manifest';
-import type { BackupTransport, ByteRange, TransferProgress } from '@/domain/ports';
+import type { CatalogEntry } from '@/domain/manifest';
+import type { BackupReference, BackupTransport, ByteRange, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
 
 const AUTOMATIC_IMAGE_LIMIT = 8 * MEBIBYTE;
@@ -29,11 +29,31 @@ const TEXT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'json', 'log']);
 type PreviewFormat =
   { readonly kind: 'image' | 'text'; readonly mimeType: string } | { readonly kind: 'video' };
 
-export type FolderFilePreview =
+type PreviewSource = BackupReference & { readonly sha256?: string };
+
+export type PreviewFile = CatalogEntry | PreviewSource;
+
+export type LoadedFilePreview =
   | { readonly kind: 'image' | 'video'; readonly data: Blob }
   | { readonly kind: 'text'; readonly text: string };
 
-export function folderPreviewFormat(name: string): PreviewFormat | undefined {
+export function previewEntry(file: PreviewFile): CatalogEntry {
+  return 'backup' in file ? file.backup : file;
+}
+
+async function loadPreviewSource(
+  file: PreviewFile,
+  transport: BackupTransport,
+  signal: AbortSignal,
+): Promise<PreviewSource> {
+  if ('backup' in file) {
+    return file;
+  }
+  const { parts } = await transport.loadManifest(file, signal);
+  return { backup: file, parts };
+}
+
+export function filePreviewFormat(name: string): PreviewFormat | undefined {
   const dot = name.lastIndexOf('.');
   if (dot < 0 || name.startsWith('._')) {
     return undefined;
@@ -52,8 +72,8 @@ export function folderPreviewFormat(name: string): PreviewFormat | undefined {
   return undefined;
 }
 
-export async function readFolderFileRange(
-  file: FolderFile,
+export async function readPreviewRange(
+  file: BackupReference,
   transport: Pick<BackupTransport, 'downloadPart'>,
   { start, end }: ByteRange,
   signal: AbortSignal,
@@ -104,7 +124,7 @@ export async function readFolderFileRange(
 }
 
 async function restorePreviewBlob(
-  file: FolderFile,
+  file: PreviewSource,
   transport: BackupTransport,
   mimeType: string,
   signal: AbortSignal,
@@ -125,7 +145,7 @@ async function restorePreviewBlob(
         return Promise.resolve();
       },
     },
-    { signal, expectedSha256: file.sha256, onProgress },
+    { signal, onProgress, ...(file.sha256 === undefined ? {} : { expectedSha256: file.sha256 }) },
   );
   return new Blob(buffers, { type: mimeType });
 }
@@ -157,7 +177,7 @@ function previewDimensions(width: number, height: number, edge: number): [number
 }
 
 async function videoFrame(
-  file: FolderFile,
+  file: BackupReference,
   transport: BackupTransport,
   edge: number,
   signal: AbortSignal,
@@ -182,7 +202,7 @@ async function videoFrame(
         if (requested > VIDEO_READ_LIMIT) {
           throw new BackupError('LIMIT', 'Для кадра требуется слишком много данных видео.');
         }
-        return readFolderFileRange(file, transport, { start, end }, reading);
+        return readPreviewRange(file, transport, { start, end }, reading);
       },
     }),
   });
@@ -213,20 +233,23 @@ async function videoFrame(
   }
 }
 
-export async function loadFolderThumbnail(
-  file: FolderFile,
+export async function loadFileThumbnail(
+  file: PreviewFile,
   transport: BackupTransport,
   signal: AbortSignal,
 ): Promise<Blob | undefined> {
   assertNotAborted(signal);
-  const format = folderPreviewFormat(file.backup.name);
+  const { name, size } = previewEntry(file);
+  const format = filePreviewFormat(name);
   if (format?.kind === 'video') {
-    return videoFrame(file, transport, THUMBNAIL_EDGE, signal);
+    const source = await loadPreviewSource(file, transport, signal);
+    return videoFrame(source, transport, THUMBNAIL_EDGE, signal);
   }
-  if (format?.kind !== 'image' || file.backup.size > AUTOMATIC_IMAGE_LIMIT) {
+  if (format?.kind !== 'image' || size > AUTOMATIC_IMAGE_LIMIT) {
     return undefined;
   }
-  const image = await restorePreviewBlob(file, transport, format.mimeType, signal);
+  const source = await loadPreviewSource(file, transport, signal);
+  const image = await restorePreviewBlob(source, transport, format.mimeType, signal);
   const bitmap = await createImageBitmap(image);
   try {
     assertNotAborted(signal);
@@ -243,23 +266,26 @@ export async function loadFolderThumbnail(
   }
 }
 
-export async function loadFolderFilePreview(
-  file: FolderFile,
+export async function loadFilePreview(
+  file: PreviewFile,
   transport: BackupTransport,
   signal: AbortSignal,
   onProgress: (progress: TransferProgress) => void,
-): Promise<FolderFilePreview> {
-  const format = folderPreviewFormat(file.backup.name);
+): Promise<LoadedFilePreview> {
+  const { name, size } = previewEntry(file);
+  const format = filePreviewFormat(name);
   if (!format) {
     throw new BackupError('BROWSER', 'Предпросмотр этого формата недоступен.');
   }
   if (format.kind === 'video') {
-    return { kind: 'video', data: await videoFrame(file, transport, 1024, signal) };
+    const source = await loadPreviewSource(file, transport, signal);
+    return { kind: 'video', data: await videoFrame(source, transport, 1024, signal) };
   }
-  if (file.backup.size > (format.kind === 'image' ? IMAGE_PREVIEW_LIMIT : TEXT_PREVIEW_LIMIT)) {
+  if (size > (format.kind === 'image' ? IMAGE_PREVIEW_LIMIT : TEXT_PREVIEW_LIMIT)) {
     throw new BackupError('LIMIT', 'Файл слишком большой для предпросмотра. Скачайте оригинал.');
   }
-  const data = await restorePreviewBlob(file, transport, format.mimeType, signal, onProgress);
+  const source = await loadPreviewSource(file, transport, signal);
+  const data = await restorePreviewBlob(source, transport, format.mimeType, signal, onProgress);
   return format.kind === 'text'
     ? { kind: 'text', text: await data.text() }
     : { kind: 'image', data };

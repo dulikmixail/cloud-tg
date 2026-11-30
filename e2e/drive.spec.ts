@@ -307,6 +307,60 @@ test('confirms deletion, removes only the selected backup and updates totals', a
   );
 });
 
+test('paginates the catalog and selects only files on the current page', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  const rows = page.getByRole('row');
+  await expect(rows).toHaveCount(4);
+  await page.getByLabel('Файлы для резервного копирования').setInputFiles(
+    Array.from({ length: 25 }, (_, index) => ({
+      name: `Тестовая копия ${String(index + 1).padStart(3, '0')}.txt`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(`Файл ${String(index + 1)}`),
+    })),
+  );
+  await expect(page.getByRole('status')).toContainText('Сохранено файлов: 25.');
+  await page.getByLabel('Сортировка').selectOption('name');
+
+  const pages = page.getByRole('navigation', { name: 'Страницы файлов' });
+  const previous = pages.getByRole('button', { name: 'Предыдущая страница' });
+  const next = pages.getByRole('button', { name: 'Следующая страница' });
+  const selectAll = page.getByRole('checkbox', { name: 'Выбрать все видимые файлы' });
+  await expect(previous).toBeDisabled();
+  await expect(rows).toHaveCount(26);
+  await selectAll.check();
+  await expect(page.getByText('Выбрано: 25')).toBeVisible();
+
+  await next.click();
+  await expect(pages).toContainText('2 из 2');
+  await expect(next).toBeDisabled();
+  await expect(rows).toHaveCount(4);
+  await expect(rows.filter({ hasText: 'Тестовая копия 025.txt' })).toBeVisible();
+  await expect(selectAll).not.toBeChecked();
+  await selectAll.check();
+  await expect(page.getByText('Выбрано: 28')).toBeVisible();
+  await previous.click();
+  await selectAll.uncheck();
+  await expect(page.getByText('Выбрано: 3')).toBeVisible();
+
+  await next.click();
+  await page.getByRole('button', { name: 'Документы', exact: true }).click();
+  await expect(pages).toContainText('1 из 2');
+  const search = page.getByRole('textbox', { name: 'Поиск файлов' });
+  await search.fill('Тестовая копия 025');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: 'Тестовая копия 025.txt' })).toBeVisible();
+  await expect(pages).toHaveCount(0);
+  await search.clear();
+
+  await next.click();
+  await page.getByRole('button', { name: 'Удалить выбранные', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Удалить выбранные файлы' }).click();
+  await expect(page.getByText('25 из 25 файлов')).toBeVisible();
+  await expect(rows).toHaveCount(26);
+  await expect(pages).toHaveCount(0);
+});
+
 test('selects multiple files across a filter and deletes them together', async ({
   page,
 }, testInfo) => {

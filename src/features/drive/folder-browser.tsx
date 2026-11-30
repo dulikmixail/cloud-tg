@@ -1,22 +1,15 @@
-import {
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  FolderClosed,
-  RefreshCw,
-} from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, FolderClosed, RefreshCw } from 'lucide-react';
 import type { JSX } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { errorMessage } from '@/application/error-message';
+import { createThumbnailLoader, FilePreview, FileThumbnail } from '@/components/file-preview';
 import { formatBytes, formatDate } from '@/components/format';
+import { Pagination } from '@/components/pagination';
 import type { FolderCatalogEntry, FolderFile, FolderManifest } from '@/domain/folder-manifest';
 import { parentDirectoryPath } from '@/domain/folder-manifest';
 import type { BackupTransport } from '@/domain/ports';
-import { folderPreviewFormat } from '@/infrastructure/folder-preview';
-
-import { createThumbnailLoader, FolderPreview, FolderThumbnail } from './folder-file-preview';
+import { filePreviewFormat } from '@/infrastructure/file-preview';
 
 const PAGE_SIZE = 36;
 const fileOrder = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
@@ -224,16 +217,19 @@ function FolderContents({
         </ol>
       </nav>
       {openFile ? (
-        <FolderPreview
+        <FilePreview
           key={openFile.path}
           file={openFile}
           busy={busy}
           transport={transport}
+          backLabel="К папке"
           onBack={() => {
             setOpenFile(undefined);
             navigation.current?.focus();
           }}
-          onDownload={onDownload}
+          onDownload={() => {
+            onDownload(openFile);
+          }}
         />
       ) : (
         <>
@@ -271,7 +267,7 @@ function FolderContents({
                           openDirectory(item.path);
                         }}
                       >
-                        <span className="folder-thumbnail folder-thumbnail-directory">
+                        <span className="file-thumbnail folder-thumbnail-directory">
                           <FolderClosed size={42} strokeWidth={1.45} aria-hidden="true" />
                         </span>
                         <span className="folder-tile-details">
@@ -283,7 +279,7 @@ function FolderContents({
                   );
                 }
                 const { file, name } = item;
-                const kind = folderPreviewFormat(name)?.kind;
+                const kind = filePreviewFormat(name)?.kind;
                 return (
                   <li key={item.path} className="folder-tile">
                     <button
@@ -299,7 +295,7 @@ function FolderContents({
                         }
                       }}
                     >
-                      <FolderThumbnail file={file} kind={kind} load={loadThumbnail} />
+                      <FileThumbnail file={file} kind={kind} load={loadThumbnail} />
                       <span className="folder-tile-details">
                         <strong title={name}>{name}</strong>
                         <span className="muted">{formatBytes(file.backup.size)}</span>
@@ -325,33 +321,12 @@ function FolderContents({
             </ul>
           )}
           {pageCount > 1 && (
-            <nav className="folder-pagination" aria-label="Страницы папки">
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Предыдущая страница"
-                disabled={page === 0}
-                onClick={() => {
-                  changePage(page - 1);
-                }}
-              >
-                <ChevronLeft size={18} aria-hidden="true" />
-              </button>
-              <span aria-live="polite">
-                {page + 1} из {pageCount}
-              </span>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Следующая страница"
-                disabled={page + 1 === pageCount}
-                onClick={() => {
-                  changePage(page + 1);
-                }}
-              >
-                <ChevronRight size={18} aria-hidden="true" />
-              </button>
-            </nav>
+            <Pagination
+              label="Страницы папки"
+              page={page}
+              pageCount={pageCount}
+              onChange={changePage}
+            />
           )}
         </>
       )}

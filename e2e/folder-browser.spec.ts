@@ -15,7 +15,7 @@ test('browses a saved folder, previews its media, and downloads a single file', 
     Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true });
   });
   await page.goto('/');
-  await page.evaluate(async () => {
+  const photoBytes = await page.evaluate(async () => {
     async function writeFile(
       directory: FileSystemDirectoryHandle,
       name: string,
@@ -100,6 +100,7 @@ test('browses a saved folder, previews its media, and downloads a single file', 
     stream.getTracks().forEach((track) => {
       track.stop();
     });
+    return Array.from(new Uint8Array(await photo.arrayBuffer()));
   });
 
   await page.getByRole('button', { name: 'Попробовать демо' }).click();
@@ -154,6 +155,39 @@ test('browses a saved folder, previews its media, and downloads a single file', 
   await expect(page.getByRole('status')).toContainText('Все контрольные суммы совпали.');
   await page.getByRole('button', { name: 'К бэкапам', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Мои бэкапы' })).toBeVisible();
+
+  await page.getByLabel('Файлы для резервного копирования').setInputFiles({
+    name: 'Отдельное фото.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(photoBytes),
+  });
+  await expect(page.getByRole('status')).toContainText('Сохранено файлов: 1.');
+  const table = page.getByRole('table');
+  const tablePhoto = table.getByRole('button', { name: 'Открыть Отдельное фото.png' });
+  const tableVideo = table.getByRole('button', { name: 'Открыть Видео.webm' });
+  await tablePhoto.scrollIntoViewIfNeeded();
+  await expect(tablePhoto.locator('img')).toHaveJSProperty('naturalWidth', 128);
+  await tablePhoto.click();
+  const photoPreview = page.getByRole('dialog', { name: 'Отдельное фото.png' });
+  await expect(photoPreview.getByAltText('Отдельное фото.png')).toHaveJSProperty(
+    'naturalWidth',
+    128,
+  );
+  await page.keyboard.press('Escape');
+  await expect(photoPreview).toHaveCount(0);
+  await expect(tablePhoto).toBeFocused();
+
+  await tableVideo.scrollIntoViewIfNeeded();
+  await expect(tableVideo.locator('img')).toHaveJSProperty('naturalWidth', 128);
+  await tableVideo.click();
+  const videoPreview = page.getByRole('dialog', { name: 'Видео.webm' });
+  await expect(videoPreview.getByAltText('Кадр из видео Видео.webm')).toHaveJSProperty(
+    'naturalWidth',
+    128,
+  );
+  await videoPreview.screenshot({ path: testInfo.outputPath('catalog-video-preview.png') });
+  await videoPreview.getByRole('button', { name: 'К списку', exact: true }).click();
+  await expect(videoPreview).toHaveCount(0);
 
   await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();

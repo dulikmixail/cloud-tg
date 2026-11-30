@@ -3,30 +3,35 @@ import Image from 'next/image';
 import type { JSX } from 'react';
 import { useEffect, useRef, useState } from 'react';
 
-import { formatBytes } from '@/components/format';
 import { BackupError } from '@/domain/errors';
-import type { FolderFile } from '@/domain/folder-manifest';
+import type { CatalogEntry } from '@/domain/manifest';
 import type { BackupTransport, TransferProgress } from '@/domain/ports';
-import type { FolderFilePreview } from '@/infrastructure/folder-preview';
-import { loadFolderFilePreview, loadFolderThumbnail } from '@/infrastructure/folder-preview';
+import type { LoadedFilePreview, PreviewFile } from '@/infrastructure/file-preview';
+import { loadFilePreview, loadFileThumbnail, previewEntry } from '@/infrastructure/file-preview';
 
-type PreviewKind = FolderFilePreview['kind'];
-type ThumbnailLoader = (file: FolderFile, signal: AbortSignal) => Promise<Blob | undefined>;
+import { formatBytes } from './format';
+
+type PreviewKind = LoadedFilePreview['kind'];
+export type ThumbnailLoader = (file: PreviewFile, signal: AbortSignal) => Promise<Blob | undefined>;
 
 export function createThumbnailLoader(transport: BackupTransport): ThumbnailLoader {
-  // Queue visible thumbnails so a directory full of photos cannot start many downloads at once.
+  // Queue visible thumbnails so browsing a list of media starts one download at a time.
   let pending = Promise.resolve();
-  const cache = new Map<string, Blob>();
+  const cache = new Map<number, Blob>();
   return (file, signal) => {
     const thumbnail = pending.then(async () => {
-      const cached = cache.get(file.path);
+      if (signal.aborted) {
+        return undefined;
+      }
+      const { messageId } = previewEntry(file);
+      const cached = cache.get(messageId);
       if (cached) {
         return cached;
       }
       const scope = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      const blob = await loadFolderThumbnail(file, transport, scope);
+      const blob = await loadFileThumbnail(file, transport, scope);
       if (blob && !scope.aborted) {
-        cache.set(file.path, blob);
+        cache.set(messageId, blob);
         const oldest = cache.keys().next();
         if (cache.size > 72 && !oldest.done) {
           cache.delete(oldest.value);
@@ -42,18 +47,24 @@ export function createThumbnailLoader(transport: BackupTransport): ThumbnailLoad
   };
 }
 
-export function FolderThumbnail({
+export function FileThumbnail({
   file,
   kind,
   load,
 }: {
-  readonly file: FolderFile;
+  readonly file: PreviewFile;
   readonly kind: PreviewKind | undefined;
   readonly load: ThumbnailLoader;
 }): JSX.Element {
   const container = useRef<HTMLSpanElement>(null);
-  const [src, setSrc] = useState<string>();
+  const [thumbnail, setThumbnail] = useState<{
+    readonly file: PreviewFile;
+    readonly load: ThumbnailLoader;
+    readonly src: string;
+  }>();
   const media = kind === 'image' || kind === 'video';
+  const src =
+    media && thumbnail?.file === file && thumbnail.load === load ? thumbnail.src : undefined;
   useEffect(() => {
     const target = container.current;
     if (!target || !media) {
@@ -68,7 +79,7 @@ export function FolderThumbnail({
           (blob) => {
             if (blob && !controller.signal.aborted) {
               url = URL.createObjectURL(blob);
-              setSrc(url);
+              setThumbnail({ file, load, src: url });
             }
           },
           () => undefined,
@@ -87,18 +98,18 @@ export function FolderThumbnail({
 
   const Icon = kind === 'video' ? Film : kind === 'image' ? ImageIcon : File;
   return (
-    <span className="folder-thumbnail">
+    <span className="file-thumbnail" ref={container}>
       {src ? (
         <>
           <Image src={src} alt="" fill unoptimized />
           {kind === 'video' && (
-            <span className="folder-thumbnail-film">
+            <span className="file-thumbnail-film">
               <Film size={15} aria-hidden="true" />
             </span>
           )}
         </>
       ) : (
-        <span ref={container} className="folder-thumbnail-placeholder">
+        <span className="file-thumbnail-placeholder">
           <Icon size={32} strokeWidth={1.5} aria-hidden="true" />
         </span>
       )}
@@ -112,27 +123,29 @@ type PreviewState =
   | { readonly status: 'media'; readonly kind: 'image' | 'video'; readonly src: string }
   | { readonly status: 'text'; readonly text: string };
 
-export function FolderPreview({
+export function FilePreview({
   file,
   transport,
   busy,
+  backLabel,
   onBack,
   onDownload,
 }: {
-  readonly file: FolderFile;
+  readonly file: PreviewFile;
   readonly transport: BackupTransport;
   readonly busy: boolean;
+  readonly backLabel: string;
   readonly onBack: () => void;
-  readonly onDownload: (file: FolderFile) => void;
+  readonly onDownload: () => void;
 }): JSX.Element {
-  const { name, size } = file.backup;
+  const { name, size } = previewEntry(file);
   const heading = useRef<HTMLHeadingElement>(null);
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
   useEffect(() => {
     heading.current?.focus();
     const controller = new AbortController();
     let url: string | undefined;
-    void loadFolderFilePreview(file, transport, controller.signal, (progress) => {
+    void loadFilePreview(file, transport, controller.signal, (progress) => {
       if (!controller.signal.aborted) {
         setState({ status: 'loading', progress });
       }
@@ -169,12 +182,13 @@ export function FolderPreview({
   }, [file, transport]);
 
   return (
-    <div className="folder-preview">
-      <div className="folder-preview-toolbar">
+    <div className="file-preview">
+      <div className="file-preview-toolbar">
         <button type="button" className="button button-secondary button-small" onClick={onBack}>
-          <ArrowLeft size={15} aria-hidden="true" />К папке
+          <ArrowLeft size={15} aria-hidden="true" />
+          {backLabel}
         </button>
-        <div className="folder-preview-title">
+        <div className="file-preview-title">
           <h2 ref={heading} tabIndex={-1}>
             {name}
           </h2>
@@ -184,16 +198,14 @@ export function FolderPreview({
           type="button"
           className="button button-secondary button-small"
           disabled={busy}
-          onClick={() => {
-            onDownload(file);
-          }}
+          onClick={onDownload}
         >
           <Download size={16} aria-hidden="true" />
           Скачать файл
         </button>
       </div>
       {state.status === 'loading' && (
-        <div className="folder-browser-status" role="status">
+        <div className="file-preview-status" role="status">
           Готовим предпросмотр…
           {state.progress && (
             <progress
@@ -205,14 +217,14 @@ export function FolderPreview({
         </div>
       )}
       {state.status === 'error' && (
-        <p className="folder-browser-status" role="alert">
+        <p className="file-preview-status" role="alert">
           {state.message}
         </p>
       )}
-      {state.status === 'text' && <pre className="folder-preview-text">{state.text}</pre>}
+      {state.status === 'text' && <pre className="file-preview-text">{state.text}</pre>}
       {state.status === 'media' && (
-        <figure className="folder-preview-media">
-          <div className="folder-preview-image">
+        <figure className="file-preview-media">
+          <div className="file-preview-image">
             <Image
               src={state.src}
               alt={state.kind === 'video' ? `Кадр из видео ${name}` : name}
@@ -227,5 +239,57 @@ export function FolderPreview({
         </figure>
       )}
     </div>
+  );
+}
+
+export function FilePreviewDialog({
+  file,
+  transport,
+  busy,
+  onClose,
+  onDownload,
+}: {
+  readonly file: CatalogEntry;
+  readonly transport: BackupTransport;
+  readonly busy: boolean;
+  readonly onClose: () => void;
+  readonly onDownload: () => void;
+}): JSX.Element {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return (): void => {
+      element?.close();
+    };
+  }, []);
+
+  function close(): void {
+    dialog.current?.close();
+    onClose();
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="file-preview-dialog"
+      aria-label={file.name}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
+      <FilePreview
+        file={file}
+        transport={transport}
+        busy={busy}
+        backLabel="К списку"
+        onBack={close}
+        onDownload={() => {
+          close();
+          onDownload();
+        }}
+      />
+    </dialog>
   );
 }

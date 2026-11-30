@@ -14,15 +14,20 @@ import {
 import type { JSX } from 'react';
 
 import type { CatalogEntry } from '@/domain/manifest';
+import { filePreviewFormat } from '@/infrastructure/file-preview';
 
+import type { ThumbnailLoader } from './file-preview';
+import { FileThumbnail } from './file-preview';
 import { extension, formatBytes, formatDate } from './format';
 
 interface FileTableProps {
   readonly entries: readonly CatalogEntry[];
   readonly busy: boolean;
   readonly selectedIds: ReadonlySet<string>;
+  readonly loadThumbnail: ThumbnailLoader;
   readonly onToggleSelected: (id: string) => void;
   readonly onToggleAll: () => void;
+  readonly onPreview: (entry: CatalogEntry) => void;
   readonly onRestore: (entry: CatalogEntry) => void;
   readonly onExport: (entry: CatalogEntry) => void;
   readonly onDelete: (entry: CatalogEntry) => void;
@@ -79,12 +84,54 @@ export function FileIcon({ name }: { readonly name: string }): JSX.Element {
   );
 }
 
+function FileName({
+  entry,
+  loadThumbnail,
+  onPreview,
+}: Pick<FileTableProps, 'loadThumbnail' | 'onPreview'> & {
+  readonly entry: CatalogEntry;
+}): JSX.Element {
+  const { name, folder, partCount } = entry;
+  const kind = filePreviewFormat(name)?.kind;
+  const details = (
+    <span className="file-name-details">
+      <strong title={name}>{name}</strong>
+      <span>
+        {folder ? 'Бэкап папки · ' : ''}
+        {partCount === 1 ? '1 часть' : `${String(partCount)} частей`}
+      </span>
+    </span>
+  );
+
+  return kind === 'image' || kind === 'video' ? (
+    <button
+      type="button"
+      className="file-preview-button"
+      aria-label={`Открыть ${name}`}
+      aria-haspopup="dialog"
+      onClick={() => {
+        onPreview(entry);
+      }}
+    >
+      <FileThumbnail file={entry} kind={kind} load={loadThumbnail} />
+      {details}
+    </button>
+  ) : (
+    <>
+      <FileIcon name={name} />
+      {details}
+    </>
+  );
+}
+
 export function FileTable({
   entries,
   busy,
   selectedIds,
+  loadThumbnail,
   onToggleSelected,
   onToggleAll,
+  onPreview,
   onRestore,
   onExport,
   onDelete,
@@ -134,14 +181,7 @@ export function FileTable({
                       onToggleSelected(entry.id);
                     }}
                   />
-                  <FileIcon name={entry.name} />
-                  <div>
-                    <strong title={entry.name}>{entry.name}</strong>
-                    <span>
-                      {entry.folder ? 'Бэкап папки · ' : ''}
-                      {entry.partCount === 1 ? '1 часть' : `${String(entry.partCount)} частей`}
-                    </span>
-                  </div>
+                  <FileName entry={entry} loadThumbnail={loadThumbnail} onPreview={onPreview} />
                 </div>
               </td>
               <td className="muted">{formatBytes(entry.size)}</td>

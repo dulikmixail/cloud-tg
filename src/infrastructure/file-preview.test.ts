@@ -4,7 +4,7 @@ import type { FolderFile } from '@/domain/folder-manifest';
 import type { Part } from '@/domain/manifest';
 import type { ByteRange } from '@/domain/ports';
 
-import { folderPreviewFormat, readFolderFileRange } from './folder-preview';
+import { filePreviewFormat, readPreviewRange } from './file-preview';
 
 const hash = 'a'.repeat(64);
 const file: FolderFile = {
@@ -45,9 +45,9 @@ describe('ranges for video previews', () => {
     };
     const signal = new AbortController().signal;
 
-    await expect(
-      readFolderFileRange(file, transport, { start: 5, end: 10 }, signal),
-    ).resolves.toEqual(new Uint8Array([5, 6, 7, 8, 9]));
+    await expect(readPreviewRange(file, transport, { start: 5, end: 10 }, signal)).resolves.toEqual(
+      new Uint8Array([5, 6, 7, 8, 9]),
+    );
     expect(downloadPart.mock.calls).toEqual([
       [file.parts[1], signal, { start: 1, end: 4 }],
       [file.parts[2], signal, { start: 0, end: 2 }],
@@ -56,6 +56,6 @@ describe('ranges for video previews', () => {
 });
 
 it('treats macOS metadata sidecars with image extensions as downloadable files', () => {
-  expect(folderPreviewFormat('Фото.png')).toMatchObject({ kind: 'image' });
-  expect(folderPreviewFormat('._Фото.png')).toBeUndefined();
+  expect(filePreviewFormat('Фото.png')).toMatchObject({ kind: 'image' });
+  expect(filePreviewFormat('._Фото.png')).toBeUndefined();
 });

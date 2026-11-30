@@ -1185,7 +1185,7 @@
   }
 
   .folder-browser-heading,
-  .folder-preview-toolbar {
+  .file-preview-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1302,7 +1302,7 @@
     outline-offset: -2px;
   }
 
-  .folder-thumbnail {
+  .file-thumbnail {
     position: relative;
     display: grid;
     overflow: hidden;
@@ -1313,7 +1313,7 @@
     place-items: center;
   }
 
-  .folder-thumbnail-placeholder {
+  .file-thumbnail-placeholder {
     display: grid;
     width: 100%;
     height: 100%;
@@ -1325,11 +1325,11 @@
     background: var(--blue-soft);
   }
 
-  .folder-thumbnail img {
+  .file-thumbnail img {
     object-fit: cover;
   }
 
-  .folder-thumbnail-film {
+  .file-thumbnail-film {
     position: absolute;
     inset: auto 6px 6px auto;
     display: grid;
@@ -1367,7 +1367,7 @@
     height: 30px;
   }
 
-  .folder-pagination {
+  .pagination {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1377,6 +1377,7 @@
   }
 
   .folder-browser-status,
+  .file-preview-status,
   .folder-browser-empty {
     padding: 16px;
     background: var(--surface);
@@ -1384,7 +1385,8 @@
     border-radius: 9px;
   }
 
-  .folder-browser-status {
+  .folder-browser-status,
+  .file-preview-status {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1394,38 +1396,38 @@
     overflow-wrap: anywhere;
   }
 
-  .folder-browser-status progress {
+  .file-preview-status progress {
     flex: 1 1 120px;
     max-width: 220px;
     accent-color: var(--blue);
   }
 
-  .folder-preview {
+  .file-preview {
     display: grid;
     gap: 15px;
     min-width: 0;
   }
 
-  .folder-preview-title {
+  .file-preview-title {
     flex: 1 1 180px;
     min-width: 0;
     font-size: 12px;
     overflow-wrap: anywhere;
   }
 
-  .folder-preview-title h2 {
+  .file-preview-title h2 {
     margin-bottom: 2px;
     font-size: 18px;
   }
 
-  .folder-preview-media {
+  .file-preview-media {
     display: grid;
     gap: 6px;
     margin: 0;
     font-size: 12px;
   }
 
-  .folder-preview-image {
+  .file-preview-image {
     position: relative;
     height: min(60dvh, 640px);
     min-height: 190px;
@@ -1435,11 +1437,11 @@
     border-radius: 11px;
   }
 
-  .folder-preview-image img {
+  .file-preview-image img {
     object-fit: contain;
   }
 
-  .folder-preview-text {
+  .file-preview-text {
     max-height: min(65dvh, 640px);
     margin: 0;
     padding: 16px;
@@ -1672,7 +1674,40 @@
     border-color: light-dark(#ece5f8, #3e2b5f);
   }
 
-  .file-name-cell > div {
+  .file-preview-button {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    min-width: 0;
+    padding: 0;
+    background: transparent;
+    border-radius: 7px;
+    text-align: start;
+  }
+
+  .file-preview-button .file-thumbnail {
+    flex-shrink: 0;
+    width: 46px;
+    height: 39px;
+  }
+
+  .file-preview-button :where(.file-thumbnail-placeholder) svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .file-preview-button .file-thumbnail-film {
+    inset: auto 2px 2px auto;
+    width: 16px;
+    height: 16px;
+  }
+
+  .file-preview-button :where(.file-thumbnail-film) svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .file-name-details {
     display: grid;
     gap: 5px;
     min-width: 0;
@@ -1689,7 +1724,15 @@
     white-space: nowrap;
   }
 
-  .file-name-cell :where(span:not(.file-icon)) {
+  .file-preview-button strong {
+    color: var(--blue);
+  }
+
+  .file-preview-button:where(:hover) strong {
+    text-decoration: underline;
+  }
+
+  .file-name-details > span {
     color: light-dark(#5e708b, #aab5c5);
     font-size: 10px;
   }
@@ -2072,11 +2115,10 @@
     font-weight: 550;
   }
 
-  .auth-dialog {
+  .auth-dialog,
+  .file-preview-dialog {
     position: fixed;
-    width: min(460px, calc(100vw - 28px));
     max-height: calc(100svh - 36px);
-    padding: 34px;
     overflow-y: auto;
     color: var(--text);
     background: var(--surface);
@@ -2085,7 +2127,18 @@
     box-shadow: 0 25px 100px light-dark(#203e6b33, #0003);
   }
 
-  .auth-dialog::backdrop {
+  .auth-dialog {
+    width: min(460px, calc(100vw - 28px));
+    padding: 34px;
+  }
+
+  .file-preview-dialog {
+    width: min(900px, calc(100vw - 28px));
+    padding: clamp(14px, 3vw, 23px);
+  }
+
+  .auth-dialog::backdrop,
+  .file-preview-dialog::backdrop {
     background: light-dark(#20324f52, #050b1452);
     backdrop-filter: blur(5px);
   }
@@ -2778,6 +2831,11 @@
       height: 34px;
     }
 
+    .file-preview-button .file-thumbnail {
+      width: 36px;
+      height: 34px;
+    }
+
     .row-actions {
       gap: 0;
     }
@@ -2787,8 +2845,14 @@
     }
 
     .table-footer {
+      flex-wrap: wrap;
       padding: 13px;
       font-size: 9px;
+    }
+
+    .table-footer .pagination {
+      order: 1;
+      width: 100%;
     }
 
     .table-footer > :where(span:last-child) {
