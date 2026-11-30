@@ -47,6 +47,43 @@ describe('local folder picker', () => {
     expect(await (await scan.files[0]?.open())?.text()).toBe('image');
   });
 
+  it('skips macOS volume metadata directories while keeping other hidden entries', async () => {
+    const entries = vi.fn().mockImplementation(() => {
+      throw new DOMException('Access denied', 'NoModificationAllowedError');
+    });
+    const metadata = { kind: 'directory', entries };
+    const root = directory('SSD', [
+      ['.Spotlight-V100', metadata],
+      ['.TemporaryItems', metadata],
+      ['.Trashes', metadata],
+      ['.fseventsd', metadata],
+      ['.config', directory('.config', [['.Trashes', directory('.Trashes')]])],
+      ['.env', { kind: 'file' }],
+    ]);
+
+    const scan = await scanDirectory(root, new AbortController().signal);
+
+    expect(entries).not.toHaveBeenCalled();
+    expect(scan.directories).toEqual(['.config', '.config/.Trashes']);
+    expect(scan.files.map(({ path }) => path)).toEqual(['.env']);
+  });
+
+  it('reports the path to an unreadable subdirectory', async () => {
+    const unreadable = {
+      kind: 'directory',
+      entries(): never {
+        throw new DOMException('Access denied', 'NoModificationAllowedError');
+      },
+    };
+    const root = directory('backup', [
+      ['documents', directory('documents', [['archive', unreadable]])],
+    ]);
+
+    await expect(scanDirectory(root, new AbortController().signal)).rejects.toThrow(
+      '«documents/archive»',
+    );
+  });
+
   it('fails the scan on directory errors and respects cancellation', async () => {
     const root = {
       name: 'backup',

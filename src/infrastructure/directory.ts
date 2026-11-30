@@ -3,6 +3,13 @@ import type { FolderSource } from '@/domain/folder-backup';
 import { relativePathSchema } from '@/domain/folder-manifest';
 import { fileNameSchema } from '@/domain/manifest';
 
+const MACOS_VOLUME_METADATA_DIRECTORIES = new Set([
+  '.Spotlight-V100',
+  '.TemporaryItems',
+  '.Trashes',
+  '.fseventsd',
+]);
+
 declare global {
   interface Window {
     showDirectoryPicker?: (options: {
@@ -49,44 +56,51 @@ export async function scanDirectory(
 
   async function walk(handle: FileSystemDirectoryHandle, base: string): Promise<void> {
     assertNotAborted(signal);
-    for await (const [name, child] of handle.entries()) {
+    try {
+      for await (const [name, child] of handle.entries()) {
+        assertNotAborted(signal);
+        if (!base && child.kind === 'directory' && MACOS_VOLUME_METADATA_DIRECTORIES.has(name)) {
+          continue;
+        }
+        const path = base ? `${base}/${name}` : name;
+        if (
+          !fileNameSchema.safeParse(name).success ||
+          !relativePathSchema.safeParse(path).success
+        ) {
+          throw new BackupError('INVALID_DATA', `Cloud TG не поддерживает путь «${path}».`);
+        }
+        if (child.kind === 'directory') {
+          directories.push(path);
+          await walk(child, path);
+        } else {
+          files.push({
+            path,
+            async open(): Promise<File> {
+              try {
+                return await child.getFile();
+              } catch {
+                throw new BackupError(
+                  'BROWSER',
+                  `Не удалось прочитать «${path}». Проверьте подключение диска и доступ к файлу.`,
+                );
+              }
+            },
+          });
+        }
+      }
+    } catch (error) {
       assertNotAborted(signal);
-      const path = base ? `${base}/${name}` : name;
-      if (!fileNameSchema.safeParse(name).success || !relativePathSchema.safeParse(path).success) {
-        throw new BackupError('INVALID_DATA', `Cloud TG не поддерживает путь «${path}».`);
+      if (error instanceof BackupError) {
+        throw error;
       }
-      if (child.kind === 'directory') {
-        directories.push(path);
-        await walk(child, path);
-      } else {
-        files.push({
-          path,
-          async open(): Promise<File> {
-            try {
-              return await child.getFile();
-            } catch {
-              throw new BackupError(
-                'BROWSER',
-                `Не удалось прочитать «${path}». Проверьте подключение диска и доступ к файлу.`,
-              );
-            }
-          },
-        });
-      }
+      throw new BackupError(
+        'BROWSER',
+        `Не удалось прочитать папку «${base || handle.name}». Проверьте подключение диска и доступ к папке.`,
+      );
     }
     assertNotAborted(signal);
   }
 
-  try {
-    await walk(directory, '');
-  } catch (error) {
-    if (error instanceof BackupError) {
-      throw error;
-    }
-    throw new BackupError(
-      'BROWSER',
-      'Не удалось прочитать папку целиком. Проверьте диск и выберите папку снова.',
-    );
-  }
+  await walk(directory, '');
   return { directories, files };
 }
