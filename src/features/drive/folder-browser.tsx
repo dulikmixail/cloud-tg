@@ -6,10 +6,10 @@ import { errorMessage } from '@/application/error-message';
 import { createThumbnailLoader, FilePreview, FileThumbnail } from '@/components/file-preview';
 import { formatBytes, formatDate } from '@/components/format';
 import { Pagination } from '@/components/pagination';
+import { filePreviewFormat } from '@/domain/file-formats';
 import type { FolderCatalogEntry, FolderFile, FolderManifest } from '@/domain/folder-manifest';
 import { parentDirectoryPath } from '@/domain/folder-manifest';
 import type { BackupTransport } from '@/domain/ports';
-import { filePreviewFormat } from '@/infrastructure/file-preview';
 
 const PAGE_SIZE = 36;
 const fileOrder = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });

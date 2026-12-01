@@ -3,7 +3,7 @@ import type { JSX } from 'react';
 
 import type { Checkpoint, CheckpointInspection } from '@/domain/ports';
 
-import { FileIcon } from './file-table';
+import { FileIcon } from './file-icon';
 import { formatBytes } from './format';
 
 export function PendingUploads({

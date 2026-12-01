@@ -5,8 +5,6 @@ import {
   FolderClosed,
   HardDrive,
   Plus,
-  RefreshCw,
-  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -18,30 +16,28 @@ import { useMemo, useRef, useState } from 'react';
 import type { AppSession } from '@/application/session';
 import { About } from '@/components/about';
 import type { Section } from '@/components/app-shell';
-import { Shell } from '@/components/app-shell';
+import { sectionTitles, Shell } from '@/components/app-shell';
 import { BrowserReadiness } from '@/components/browser-readiness';
-import { DeleteDialog } from '@/components/delete-dialog';
-import { createThumbnailLoader, FilePreviewDialog } from '@/components/file-preview';
-import { FileTable } from '@/components/file-table';
 import { formatBytes } from '@/components/format';
-import { Pagination } from '@/components/pagination';
 import { PendingUploads } from '@/components/pending-uploads';
 import { StorageDeleteDialog } from '@/components/storage-delete-dialog';
 import { TransferCard } from '@/components/transfer-card';
 import { UploadLimitDialog } from '@/components/upload-limit-dialog';
 import { MEMORY_DOWNLOAD_LIMIT } from '@/domain/constants';
 import type { FolderCatalogEntry } from '@/domain/folder-manifest';
-import type { CatalogEntry } from '@/domain/manifest';
 import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities';
 
-import type { Filter } from './file-filter';
-import { matchesFilter } from './file-filter';
+import { FileCatalogPanel } from './file-catalog-panel';
 import { FolderBackupPanel, FolderBackupStatus } from './folder-backup-panel';
 import { FolderBrowser } from './folder-browser';
 import { FolderRestorePanel, FolderRestoreStatus } from './folder-restore-panel';
 import { useDrive } from './use-drive';
 
-const FILES_PER_PAGE = 25;
+const sectionSubtitles: Record<Section, string> = {
+  files: 'Всё важное — в одном месте.',
+  transfers: 'Каждая часть на своём месте.',
+  about: 'От первой загрузки до восстановления.',
+};
 
 interface WorkspaceProps {
   readonly session: AppSession;
@@ -62,25 +58,13 @@ export function Workspace({
   const { state } = drive;
   const [section, setSection] = useState<Section>('files');
   const [browsedFolder, setBrowsedFolder] = useState<FolderCatalogEntry>();
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
-  const [sort, setSort] = useState('newest');
-  const [requestedPage, setPage] = useState(0);
-  const [previewFile, setPreviewFile] = useState<CatalogEntry>();
   const [dragging, setDragging] = useState(false);
   const [pendingUploadFiles, setPendingUploadFiles] = useState<readonly File[] | undefined>();
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [deleteTargets, setDeleteTargets] = useState<readonly CatalogEntry[] | undefined>(
-    undefined,
-  );
   const fileInput = useRef<HTMLInputElement>(null);
-  const filesHeading = useRef<HTMLHeadingElement>(null);
-  const loadThumbnail = useMemo(
-    () => createThumbnailLoader(session.transport),
-    [session.transport],
-  );
   const busy = state.transferring || sessionBusy;
   const folderView = section === 'files' ? browsedFolder : undefined;
+  const showDrive = section === 'files' && !folderView;
+  const pendingCount = state.pending.length + state.corrupt.length;
   const browserReady = Boolean(
     capabilities?.secureContext &&
     capabilities.webCrypto &&
@@ -90,61 +74,15 @@ export function Workspace({
   const canUpload = state.storageAvailable && (session.mode === 'demo' || browserReady);
   const canChooseFolder =
     canUpload && capabilities?.directoryPicker === true && !state.folderCatalog.loading;
-  const usedBytes = state.entries.reduce((total, entry) => total + entry.size, 0);
-  const partCount = state.entries.reduce((total, entry) => total + entry.partCount, 0);
-  const entries = useMemo(() => {
-    if (folderView) {
-      return [];
+  const totals = useMemo(() => {
+    let bytes = 0;
+    let parts = 0;
+    for (const entry of state.entries) {
+      bytes += entry.size;
+      parts += entry.partCount;
     }
-    const search = query.toLocaleLowerCase('ru');
-    return state.entries
-      .filter(
-        (entry) =>
-          entry.name.toLocaleLowerCase('ru').includes(search) && matchesFilter(entry.name, filter),
-      )
-      .toSorted((a, b) =>
-        sort === 'name'
-          ? a.name.localeCompare(b.name, 'ru')
-          : sort === 'size'
-            ? b.size - a.size
-            : b.createdAt.localeCompare(a.createdAt),
-      );
-  }, [folderView, state.entries, query, filter, sort]);
-  const pageCount = Math.max(1, Math.ceil(entries.length / FILES_PER_PAGE));
-  const page = Math.min(requestedPage, pageCount - 1);
-  if (!folderView && page !== requestedPage) {
-    setPage(page);
-  }
-  const pageStart = page * FILES_PER_PAGE;
-  const visibleEntries = entries.slice(pageStart, pageStart + FILES_PER_PAGE);
-  const selectedEntries = state.entries.filter(
-    (entry) => !entry.folder && selectedIds.has(entry.id),
-  );
-
-  function toggleSelected(id: string): void {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  }
-
-  function toggleAllVisible(): void {
-    const deletable = visibleEntries.filter((entry) => !entry.folder);
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (deletable.every((entry) => next.has(entry.id))) {
-        deletable.forEach((entry) => next.delete(entry.id));
-      } else {
-        deletable.forEach((entry) => next.add(entry.id));
-      }
-      return next;
-    });
-  }
+    return { bytes, parts };
+  }, [state.entries]);
 
   function chooseFiles(): void {
     fileInput.current?.click();
@@ -190,8 +128,8 @@ export function Workspace({
       onConnect={onConnect}
       onLogout={onLogout}
       busy={busy || state.loading}
-      pendingCount={state.pending.length + state.corrupt.length}
-      usedBytes={usedBytes}
+      pendingCount={pendingCount}
+      usedBytes={totals.bytes}
     >
       <input
         ref={fileInput}
@@ -228,20 +166,10 @@ export function Workspace({
           <div>
             <span className="eyebrow">ВАШЕ ЛИЧНОЕ ОБЛАКО</span>
             <h1>
-              {section === 'files'
-                ? 'Мой диск'
-                : section === 'transfers'
-                  ? 'Передачи'
-                  : 'Как это работает'}
+              {sectionTitles[section]}
               <span className="heading-dot">.</span>
             </h1>
-            <p>
-              {section === 'files'
-                ? 'Всё важное — в одном месте.'
-                : section === 'transfers'
-                  ? 'Каждая часть на своём месте.'
-                  : 'От первой загрузки до восстановления.'}
-            </p>
+            <p>{sectionSubtitles[section]}</p>
           </div>
           {section !== 'about' && (
             <button
@@ -308,19 +236,8 @@ export function Workspace({
           onPause={state.folderRestoreProgress ? undefined : drive.pause}
         />
       )}
-      {section === 'about' ? (
-        <About />
-      ) : section === 'transfers' ? (
-        <PendingUploads
-          pending={state.pending}
-          corrupt={state.corrupt}
-          onChoose={chooseFiles}
-          onChooseFolder={chooseFolder}
-          canChooseFolder={canChooseFolder}
-          onForget={drive.forgetCheckpoint}
-          busy={busy || !canUpload}
-        />
-      ) : folderView ? (
+      {section === 'about' && <About />}
+      {folderView && (
         <FolderBrowser
           key={folderView.messageId}
           entry={folderView}
@@ -329,7 +246,8 @@ export function Workspace({
           onBack={backToFolderCatalog}
           onDownload={drive.restoreFolderFile}
         />
-      ) : (
+      )}
+      {showDrive && (
         <>
           <div className="stats-grid">
             <article>
@@ -353,7 +271,7 @@ export function Workspace({
               </span>
               <div>
                 <span>Объём копий</span>
-                <strong>{formatBytes(usedBytes)}</strong>
+                <strong>{formatBytes(totals.bytes)}</strong>
               </div>
             </article>
             <article>
@@ -363,7 +281,7 @@ export function Workspace({
               <div>
                 <span>Сохранено частей</span>
                 <strong>
-                  {partCount}
+                  {totals.parts}
                   <small>с SHA-256</small>
                 </strong>
               </div>
@@ -426,214 +344,43 @@ export function Workspace({
               drive.prepareDeletion({ kind: 'folder', id: entry.id, name: entry.name });
             }}
           />
-          <section className="files-panel">
-            <div className="files-toolbar">
-              <div className="section-heading">
-                <h2 ref={filesHeading} tabIndex={-1}>
-                  Все файлы
-                </h2>
-                <span className="count-badge">{state.entries.length}</span>
-              </div>
-              <div className="toolbar-controls">
-                <label className="search-field">
-                  <Search size={16} aria-hidden="true" />
-                  <span className="sr-only">Поиск файлов</span>
-                  <input
-                    placeholder="Найти файл…"
-                    value={query}
-                    onChange={(event) => {
-                      setQuery(event.currentTarget.value);
-                      setPage(0);
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Обновить список из Telegram"
-                  title="Обновить каталог"
-                  disabled={busy || state.loading}
-                  onClick={drive.refresh}
-                >
-                  <RefreshCw
-                    size={17}
-                    className={state.loading ? 'spinning' : undefined}
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-            </div>
-            <div className="filter-row">
-              <div className="filter-tabs" role="group" aria-label="Тип файлов">
-                {(
-                  [
-                    ['all', 'Все'],
-                    ['documents', 'Документы'],
-                    ['images', 'Изображения'],
-                    ['other', 'Другие'],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={filter === value}
-                    className={filter === value ? 'filter-tab selected' : 'filter-tab'}
-                    onClick={() => {
-                      if (filter !== value) {
-                        setFilter(value);
-                        setPage(0);
-                      }
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <label className="sort-field">
-                <span className="sr-only">Сортировка</span>
-                <select
-                  value={sort}
-                  onChange={(event) => {
-                    setSort(event.currentTarget.value);
-                    setPage(0);
-                  }}
-                >
-                  <option value="newest">Сначала новые</option>
-                  <option value="name">По названию</option>
-                  <option value="size">По размеру</option>
-                </select>
-              </label>
-            </div>
-            {selectedEntries.length > 0 && (
-              <div className="bulk-actions">
-                <span>Выбрано: {selectedEntries.length}</span>
-                <button
-                  type="button"
-                  className="button button-danger button-small"
-                  disabled={busy || state.loading}
-                  onClick={() => {
-                    setDeleteTargets(selectedEntries);
-                  }}
-                >
-                  Удалить выбранные
-                </button>
-                <button
-                  type="button"
-                  className="button button-secondary button-small"
-                  disabled={busy || state.loading}
-                  onClick={() => {
-                    setSelectedIds(new Set());
-                  }}
-                >
-                  Снять выбор
-                </button>
-              </div>
-            )}
-            {state.loading ? (
-              <div className="small-empty" role="status">
-                <RefreshCw className="spinning" size={25} aria-hidden="true" />
-                <p>Собираем ваш каталог…</p>
-              </div>
-            ) : visibleEntries.length > 0 ? (
-              <FileTable
-                entries={visibleEntries}
-                busy={busy}
-                selectedIds={selectedIds}
-                loadThumbnail={loadThumbnail}
-                onToggleSelected={toggleSelected}
-                onToggleAll={toggleAllVisible}
-                onPreview={setPreviewFile}
-                onRestore={drive.restore}
-                onExport={drive.exportManifest}
-                onDelete={(entry) => {
-                  setDeleteTargets([entry]);
-                }}
-              />
-            ) : (
-              <div className="small-empty">
-                <FolderClosed size={33} aria-hidden="true" />
-                <h3>
-                  {state.entries.length > 0 ? 'Ничего не найдено' : 'Ваш диск готов к первой копии'}
-                </h3>
-                <p>
-                  {state.entries.length > 0
-                    ? 'Попробуйте другое название или тип файла.'
-                    : 'Выберите файлы на компьютере или перетащите их сюда.'}
-                </p>
-              </div>
-            )}
-            <div className="table-footer">
-              <span>
-                {pageCount > 1
-                  ? `${String(pageStart + 1)}–${String(pageStart + visibleEntries.length)} из ${String(entries.length)} файлов`
-                  : `${String(entries.length)} из ${String(state.entries.length)} файлов`}
-              </span>
-              {!state.loading && pageCount > 1 && (
-                <Pagination
-                  label="Страницы файлов"
-                  page={page}
-                  pageCount={pageCount}
-                  onChange={(nextPage) => {
-                    setPage(nextPage);
-                    filesHeading.current?.focus();
-                  }}
-                />
-              )}
-              <span>
-                <ShieldCheck size={13} aria-hidden="true" />
-                Проверка SHA-256 при восстановлении
-              </span>
-            </div>
-          </section>
-          <div className="drive-cleanup">
-            <button
-              type="button"
-              className="button button-secondary button-small delete-action"
-              disabled={busy || state.loading || state.folderCatalog.loading}
-              onClick={() => {
-                drive.prepareDeletion({ kind: 'drive' });
-              }}
-            >
-              <Trash2 size={16} aria-hidden="true" />
-              Очистить диск Cloud TG
-            </button>
-          </div>
-          {state.pending.length + state.corrupt.length > 0 && (
-            <PendingUploads
-              pending={state.pending}
-              corrupt={state.corrupt}
-              onChoose={chooseFiles}
-              onChooseFolder={chooseFolder}
-              canChooseFolder={canChooseFolder}
-              onForget={drive.forgetCheckpoint}
-              busy={busy || !canUpload}
-            />
-          )}
         </>
       )}
-      {previewFile && (
-        <FilePreviewDialog
-          file={previewFile}
-          transport={session.transport}
-          busy={busy}
-          onClose={() => {
-            setPreviewFile(undefined);
-          }}
-          onDownload={() => {
-            drive.restore(previewFile);
-          }}
-        />
+      <FileCatalogPanel
+        visible={showDrive}
+        entries={state.entries}
+        transport={session.transport}
+        busy={busy}
+        loading={state.loading}
+        onRefresh={drive.refresh}
+        onRestore={drive.restore}
+        onExport={drive.exportManifest}
+        onDelete={drive.deleteBackups}
+      />
+      {showDrive && (
+        <div className="drive-cleanup">
+          <button
+            type="button"
+            className="button button-secondary button-small delete-action"
+            disabled={busy || state.loading || state.folderCatalog.loading}
+            onClick={() => {
+              drive.prepareDeletion({ kind: 'drive' });
+            }}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+            Очистить диск Cloud TG
+          </button>
+        </div>
       )}
-      {deleteTargets && (
-        <DeleteDialog
-          entries={deleteTargets}
-          onCancel={() => {
-            setDeleteTargets(undefined);
-          }}
-          onConfirm={() => {
-            drive.deleteBackups(deleteTargets);
-            setDeleteTargets(undefined);
-          }}
+      {(section === 'transfers' || (showDrive && pendingCount > 0)) && (
+        <PendingUploads
+          pending={state.pending}
+          corrupt={state.corrupt}
+          onChoose={chooseFiles}
+          onChooseFolder={chooseFolder}
+          canChooseFolder={canChooseFolder}
+          onForget={drive.forgetCheckpoint}
+          busy={busy || !canUpload}
         />
       )}
       {state.deletionPlan && (

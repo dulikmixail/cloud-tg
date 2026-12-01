@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   client: {
     destroy: vi.fn<() => Promise<void>>(),
     logOut: vi.fn<() => Promise<void>>(),
+    sendCode: vi.fn(),
+    signIn: vi.fn(),
+    checkPassword: vi.fn(),
     withParams: vi.fn(),
   },
   clearCredentials: vi.fn<() => void>(),
@@ -75,6 +78,32 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('Telegram sign-in cancellation', () => {
+  it.each(['sendCode', 'signIn', 'checkPassword'] as const)(
+    'discards a late %s reply after cancellation',
+    async (step) => {
+      const reply = deferred();
+      const response =
+        step === 'sendCode' ? { phoneCodeHash: 'hash' } : { id: 1, displayName: 'Test account' };
+      mocks.client[step].mockReturnValue(reply.promise.then(() => response));
+      const gateway = await openTelegramGateway(credentials);
+      const controller = new AbortController();
+      const { signal } = controller;
+      const steps: Record<typeof step, () => Promise<unknown>> = {
+        sendCode: () => gateway.sendCode('phone', signal),
+        signIn: () => gateway.signIn('phone', 'hash', 'code', signal),
+        checkPassword: () => gateway.checkPassword('password', signal),
+      };
+      const attempt = steps[step]();
+      controller.abort();
+      reply.resolve();
+
+      await expect(attempt).rejects.toMatchObject({ code: 'ABORTED' });
+      await gateway.close();
+    },
+  );
 });
 
 describe('Telegram session shutdown', () => {

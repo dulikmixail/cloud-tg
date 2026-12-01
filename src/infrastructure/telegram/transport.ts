@@ -18,7 +18,7 @@ import {
   serializeFolderManifest,
 } from '@/domain/folder-manifest';
 import type { CatalogEntry, Manifest, Part } from '@/domain/manifest';
-import { metadataFromManifest, parseManifest } from '@/domain/manifest';
+import { matchesMetadata, metadataFromManifest, parseManifest, sameParts } from '@/domain/manifest';
 import type {
   BackupReference,
   BackupTransport,
@@ -39,6 +39,24 @@ import {
   partDocumentName,
 } from './captions';
 import { prepareTelegramDeletion } from './storage-deletion';
+
+type ExpectedPart = Omit<FindPartRequest, 'signal'>;
+
+function matchesPart(message: Message, expected: ExpectedPart): boolean {
+  const { media } = message;
+  if (media?.type !== 'document' || media.fileSize !== expected.size) {
+    return false;
+  }
+  const part = parsePartCaption(message.text);
+  // Older folder backups recorded ownership only in the file manifest.
+  return (
+    part?.uploadId === expected.uploadId &&
+    (part.folderId === undefined || part.folderId === expected.folderId) &&
+    part.index === expected.index &&
+    part.size === expected.size &&
+    part.sha256 === expected.sha256
+  );
+}
 
 export class TelegramTransport implements BackupTransport {
   public constructor(
@@ -141,26 +159,14 @@ export class TelegramTransport implements BackupTransport {
     references: readonly BackupReference[],
     signal: AbortSignal,
   ): Promise<ReadonlySet<number>> {
-    const expected = new Map<
-      number,
-      { readonly caption: string; readonly size?: number; readonly folderCaption?: string }
-    >();
+    const expected = new Map<number, CatalogEntry | ExpectedPart>();
     for (const { backup, parts } of references) {
-      const { messageId, ...metadata } = backup;
-      expected.set(messageId, { caption: manifestCaption(metadata) });
-      for (const { messageId: partMessageId, ...part } of parts) {
-        expected.set(partMessageId, {
-          caption: partCaption({ ...part, uploadId: backup.id }),
-          ...(backup.folder
-            ? {
-                folderCaption: partCaption({
-                  ...part,
-                  uploadId: backup.id,
-                  folderId: backup.folder.id,
-                }),
-              }
-            : {}),
-          size: part.size,
+      expected.set(backup.messageId, backup);
+      for (const part of parts) {
+        expected.set(part.messageId, {
+          ...part,
+          uploadId: backup.id,
+          ...(backup.folder ? { folderId: backup.folder.id } : {}),
         });
       }
     }
@@ -173,13 +179,15 @@ export class TelegramTransport implements BackupTransport {
           continue;
         }
         const reference = expected.get(message.id);
-        if (
-          reference &&
-          (reference.caption === message.text || reference.folderCaption === message.text) &&
-          (reference.size === undefined
-            ? (message.media.fileSize ?? Infinity) <= MAX_MANIFEST_SIZE
-            : message.media.fileSize === reference.size)
-        ) {
+        if (!reference) {
+          continue;
+        }
+        const matches =
+          'uploadId' in reference
+            ? matchesPart(message, reference)
+            : (message.media.fileSize ?? Infinity) <= MAX_MANIFEST_SIZE &&
+              matchesMetadata(parseCatalogCaption(message.text, message.id), reference);
+        if (matches) {
           present.add(message.id);
         }
       }
@@ -246,17 +254,9 @@ export class TelegramTransport implements BackupTransport {
       query: `${PART_MARKER} ${request.uploadId}`,
     })) {
       assertNotAborted(request.signal);
-      const info = parsePartCaption(message.text);
-      if (
-        info?.uploadId === request.uploadId &&
-        (info.folderId === undefined || info.folderId === request.folderId) &&
-        info.index === request.index &&
-        info.size === request.size &&
-        info.sha256 === request.sha256 &&
-        message.media?.type === 'document' &&
-        message.media.fileSize === request.size
-      ) {
-        return { index: info.index, size: info.size, sha256: info.sha256, messageId: message.id };
+      if (matchesPart(message, request)) {
+        const { index, size, sha256 } = request;
+        return { index, size, sha256, messageId: message.id };
       }
     }
     return undefined;
@@ -271,9 +271,9 @@ export class TelegramTransport implements BackupTransport {
     return message;
   }
 
-  public async hasPart(part: Part, signal: AbortSignal): Promise<boolean> {
-    const [message] = await this.scoped(signal).getMessages('me', [part.messageId]);
-    return message?.media?.type === 'document' && message.media.fileSize === part.size;
+  public async hasPart(messageId: number, request: FindPartRequest): Promise<boolean> {
+    const [message] = await this.scoped(request.signal).getMessages('me', [messageId]);
+    return message?.id === messageId && matchesPart(message, request);
   }
 
   public async commitBackup(manifest: Manifest, signal: AbortSignal): Promise<CatalogEntry> {
@@ -296,11 +296,7 @@ export class TelegramTransport implements BackupTransport {
   public async loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest> {
     const message = await this.getDocument(entry.messageId, signal);
     const metadata = parseCatalogCaption(message.text, message.id);
-    if (
-      metadata?.id !== entry.id ||
-      metadata.folder?.id !== entry.folder?.id ||
-      metadata.folder?.key !== entry.folder?.key
-    ) {
+    if (!matchesMetadata(metadata, entry)) {
       throw new BackupError('INVALID_DATA', 'Описание копии изменено. Обновите список файлов.');
     }
     const media = message.media;
@@ -309,15 +305,7 @@ export class TelegramTransport implements BackupTransport {
     }
     const bytes = await this.scoped(signal).downloadAsBuffer(media, { abortSignal: signal });
     const manifest = parseManifest(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (
-      manifest.id !== entry.id ||
-      manifest.size !== entry.size ||
-      manifest.name !== entry.name ||
-      manifest.createdAt !== entry.createdAt ||
-      manifest.parts.length !== entry.partCount ||
-      manifest.folder?.id !== entry.folder?.id ||
-      manifest.folder?.key !== entry.folder?.key
-    ) {
+    if (!matchesMetadata(metadataFromManifest(manifest), entry)) {
       throw new BackupError('INVALID_DATA', 'Описание копии не совпадает с записью в каталоге.');
     }
     return manifest;
@@ -346,7 +334,7 @@ export class TelegramTransport implements BackupTransport {
         continue;
       }
       const duplicateManifest = await this.loadManifest(duplicate, signal);
-      if (JSON.stringify(duplicateManifest.parts) !== JSON.stringify(manifest.parts)) {
+      if (!sameParts(duplicateManifest.parts, manifest.parts)) {
         throw new BackupError(
           'CONFLICT',
           'Найдены разные описания одной копии. Удаление отменено.',
@@ -367,15 +355,9 @@ export class TelegramTransport implements BackupTransport {
         if (!message) {
           continue;
         }
-        const caption = parsePartCaption(message.text);
         if (
-          caption?.uploadId !== manifest.id ||
-          caption.folderId !== undefined ||
-          caption.index !== part.index ||
-          caption.size !== part.size ||
-          caption.sha256 !== part.sha256 ||
-          message.media?.type !== 'document' ||
-          message.media.fileSize !== part.size
+          message.id !== part.messageId ||
+          !matchesPart(message, { ...part, uploadId: manifest.id })
         ) {
           throw new BackupError(
             'INVALID_DATA',

@@ -45,7 +45,9 @@ describe('backup transfer', () => {
 
     expect(await transport.listBackups(signal())).toEqual([second]);
     for (const part of manifest.parts) {
-      expect(await transport.hasPart(part, signal())).toBe(false);
+      expect(
+        await transport.hasPart(part.messageId, { ...part, uploadId: first.id, signal: signal() }),
+      ).toBe(false);
     }
     expect(await transport.findBackup(second.id, signal())).toEqual(second);
   });

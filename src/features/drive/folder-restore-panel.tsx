@@ -5,8 +5,8 @@ import { formatDate } from '@/components/format';
 import type { FolderCatalogEntry } from '@/domain/folder-manifest';
 import type { FolderRestoreProgress } from '@/domain/folder-restore';
 
+import type { FolderCatalog, FolderRestoreReport } from './drive-state';
 import { FolderTransferStatus } from './folder-backup-panel';
-import type { FolderCatalog, FolderRestoreReport } from './use-drive';
 
 export function FolderRestorePanel({
   catalog,

@@ -18,7 +18,19 @@ import type { AppSession } from '@/application/session';
 import { formatBytes } from './format';
 import { ThemeControl } from './theme-control';
 
-export type Section = 'files' | 'transfers' | 'about';
+export const sectionTitles = {
+  files: 'Мой диск',
+  transfers: 'Передачи',
+  about: 'Как это работает',
+} as const;
+
+export type Section = keyof typeof sectionTitles;
+
+const navigation = [
+  { id: 'files', Icon: FolderClosed },
+  { id: 'transfers', Icon: ArrowDownToLine },
+  { id: 'about', Icon: CircleHelp },
+] as const;
 
 interface ShellProps {
   readonly children: ReactNode;
@@ -60,44 +72,27 @@ export function Shell({
         </Link>
         <div className="workspace-label">ЛИЧНОЕ ПРОСТРАНСТВО</div>
         <nav aria-label="Основная навигация" className="navigation">
-          <button
-            className={section === 'files' ? 'nav-item active' : 'nav-item'}
-            aria-label="Мой диск"
-            type="button"
-            aria-current={section === 'files' ? 'page' : undefined}
-            onClick={() => {
-              onNavigate('files');
-            }}
-          >
-            <FolderClosed size={19} aria-hidden="true" />
-            <span>Мой диск</span>
-            <ChevronRight size={15} className="nav-chevron" aria-hidden="true" />
-          </button>
-          <button
-            className={section === 'transfers' ? 'nav-item active' : 'nav-item'}
-            aria-label="Передачи"
-            type="button"
-            aria-current={section === 'transfers' ? 'page' : undefined}
-            onClick={() => {
-              onNavigate('transfers');
-            }}
-          >
-            <ArrowDownToLine size={19} aria-hidden="true" />
-            <span>Передачи</span>
-            {pendingCount > 0 && <span className="nav-count">{pendingCount}</span>}
-          </button>
-          <button
-            className={section === 'about' ? 'nav-item active' : 'nav-item'}
-            aria-label="Как это работает"
-            type="button"
-            aria-current={section === 'about' ? 'page' : undefined}
-            onClick={() => {
-              onNavigate('about');
-            }}
-          >
-            <CircleHelp size={19} aria-hidden="true" />
-            <span>Как это работает</span>
-          </button>
+          {navigation.map(({ id, Icon }) => (
+            <button
+              key={id}
+              className={section === id ? 'nav-item active' : 'nav-item'}
+              aria-label={sectionTitles[id]}
+              type="button"
+              aria-current={section === id ? 'page' : undefined}
+              onClick={() => {
+                onNavigate(id);
+              }}
+            >
+              <Icon size={19} aria-hidden="true" />
+              <span>{sectionTitles[id]}</span>
+              {id === 'files' && (
+                <ChevronRight size={15} className="nav-chevron" aria-hidden="true" />
+              )}
+              {id === 'transfers' && pendingCount > 0 && (
+                <span className="nav-count">{pendingCount}</span>
+              )}
+            </button>
+          ))}
         </nav>
         <div className="sidebar-bottom">
           <div className="storage-card">
@@ -157,13 +152,7 @@ export function Shell({
             <Cloud size={16} aria-hidden="true" />
             <span>Личное пространство</span>
             <ChevronRight size={13} aria-hidden="true" />
-            <strong>
-              {section === 'files'
-                ? 'Мой диск'
-                : section === 'transfers'
-                  ? 'Передачи'
-                  : 'Как это работает'}
-            </strong>
+            <strong>{sectionTitles[section]}</strong>
           </div>
           <span className="topbar-caption">
             <span className="status-dot" />

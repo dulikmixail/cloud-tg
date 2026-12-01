@@ -6,8 +6,8 @@ import { TransferMeter } from '@/components/transfer-card';
 import type { FolderBackupProgress } from '@/domain/folder-backup';
 import type { TransferProgress } from '@/domain/ports';
 
-import type { FolderSelection } from './use-drive';
-import { NEW_FOLDER } from './use-drive';
+import type { FolderSelection } from './drive-state';
+import { NEW_FOLDER } from './drive-state';
 
 interface FolderBackupPanelProps {
   readonly selection: FolderSelection | undefined;

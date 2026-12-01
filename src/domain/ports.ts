@@ -88,7 +88,7 @@ export interface BackupTransport {
   findBackup(uploadId: string, signal: AbortSignal): Promise<CatalogEntry | undefined>;
   uploadPart(request: UploadPartRequest): Promise<Part>;
   findPart(request: FindPartRequest): Promise<Part | undefined>;
-  hasPart(part: Part, signal: AbortSignal): Promise<boolean>;
+  hasPart(messageId: number, request: FindPartRequest): Promise<boolean>;
   commitBackup(manifest: Manifest, signal: AbortSignal): Promise<CatalogEntry>;
   loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest>;
   deleteBackup(entry: CatalogEntry, signal: AbortSignal): Promise<void>;

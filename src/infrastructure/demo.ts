@@ -7,7 +7,7 @@ import {
   serializeFolderManifest,
 } from '@/domain/folder-manifest';
 import type { CatalogEntry, Manifest, Part } from '@/domain/manifest';
-import { metadataFromManifest, parseManifest } from '@/domain/manifest';
+import { matchesMetadata, metadataFromManifest, parseManifest } from '@/domain/manifest';
 import type {
   BackupReference,
   BackupTransport,
@@ -51,6 +51,16 @@ interface DemoPart {
   readonly folderId?: string;
   readonly part: Part;
   readonly blob: Blob;
+}
+
+function matchesPart(stored: DemoPart, request: FindPartRequest): boolean {
+  return (
+    stored.uploadId === request.uploadId &&
+    (stored.folderId === undefined || stored.folderId === request.folderId) &&
+    stored.part.index === request.index &&
+    stored.part.sha256 === request.sha256 &&
+    stored.blob.size === request.size
+  );
 }
 
 export class DemoTransport implements BackupTransport {
@@ -115,10 +125,20 @@ export class DemoTransport implements BackupTransport {
     const available = new Set<number>();
     for (const { backup, parts } of references) {
       assertNotAborted(signal);
-      if (this.backups.get(backup.id)?.entry.messageId !== backup.messageId) {
+      const entry = this.backups.get(backup.id)?.entry;
+      if (entry?.messageId !== backup.messageId || !matchesMetadata(entry, backup)) {
         continue;
       }
-      const present = await Promise.all(parts.map((part) => this.hasPart(part, signal)));
+      const present = await Promise.all(
+        parts.map((part) =>
+          this.hasPart(part.messageId, {
+            ...part,
+            uploadId: backup.id,
+            ...(backup.folder ? { folderId: backup.folder.id } : {}),
+            signal,
+          }),
+        ),
+      );
       if (present.every(Boolean)) {
         available.add(backup.messageId);
       }
@@ -153,20 +173,14 @@ export class DemoTransport implements BackupTransport {
   public findPart(request: FindPartRequest): Promise<Part | undefined> {
     assertNotAborted(request.signal);
     return Promise.resolve(
-      [...this.parts.values()].find(
-        (item) =>
-          item.uploadId === request.uploadId &&
-          (item.folderId === undefined || item.folderId === request.folderId) &&
-          item.part.index === request.index &&
-          item.part.sha256 === request.sha256 &&
-          item.part.size === request.size,
-      )?.part,
+      [...this.parts.values()].find((part) => matchesPart(part, request))?.part,
     );
   }
 
-  public hasPart(part: Part, signal: AbortSignal): Promise<boolean> {
-    assertNotAborted(signal);
-    return Promise.resolve(this.parts.get(part.messageId)?.blob.size === part.size);
+  public hasPart(messageId: number, request: FindPartRequest): Promise<boolean> {
+    assertNotAborted(request.signal);
+    const stored = this.parts.get(messageId);
+    return Promise.resolve(stored !== undefined && matchesPart(stored, request));
   }
 
   public commitBackup(manifest: Manifest, signal: AbortSignal): Promise<CatalogEntry> {
@@ -183,7 +197,7 @@ export class DemoTransport implements BackupTransport {
   public loadManifest(entry: CatalogEntry, signal: AbortSignal): Promise<Manifest> {
     assertNotAborted(signal);
     const backup = this.backups.get(entry.id);
-    if (!backup) {
+    if (backup?.entry.messageId !== entry.messageId || !matchesMetadata(backup.entry, entry)) {
       throw new BackupError('INVALID_DATA', 'Не найдено описание копии.');
     }
     return Promise.resolve(parseManifest(backup.json));

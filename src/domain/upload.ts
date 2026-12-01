@@ -5,7 +5,7 @@ import type { BlobHasher } from './hashing';
 import { fingerprintFile, hashBlob } from './hashing';
 import type { CatalogEntry, FolderFileOrigin, Manifest } from './manifest';
 import { fileNameSchema, manifestSchema } from './manifest';
-import type { BackupTransport, CheckpointStore, TransferProgress } from './ports';
+import type { BackupTransport, Checkpoint, CheckpointStore, TransferProgress } from './ports';
 import { checkpointSchema } from './ports';
 
 export interface UploadOptions {
@@ -23,6 +23,64 @@ export async function uploadBackup(
   options: UploadOptions,
 ): Promise<CatalogEntry> {
   return (await uploadBackupWithManifest(file, transport, store, options)).entry;
+}
+
+async function verifyCommittedBackup(
+  entry: CatalogEntry,
+  file: File,
+  checkpoint: Checkpoint,
+  transport: BackupTransport,
+  { signal, onProgress, folder, hash = hashBlob }: UploadOptions,
+): Promise<Manifest> {
+  if (entry.size !== file.size) {
+    throw new BackupError('INVALID_DATA', 'Размер сохранённой копии не совпадает с исходным.');
+  }
+  const manifest = manifestSchema.parse(await transport.loadManifest(entry, signal));
+  if (
+    manifest.id !== checkpoint.id ||
+    manifest.id !== entry.id ||
+    manifest.name !== file.name ||
+    manifest.size !== file.size ||
+    manifest.folder?.id !== folder?.id ||
+    manifest.folder?.key !== folder?.key
+  ) {
+    throw new BackupError(
+      'INVALID_DATA',
+      'Описание сохранённой копии не совпадает с исходным файлом.',
+    );
+  }
+  for (const part of manifest.parts) {
+    assertNotAborted(signal);
+    const start = part.index * manifest.chunkSize;
+    onProgress({
+      stage: 'hashing',
+      name: file.name,
+      completedBytes: start,
+      totalBytes: file.size,
+      part: part.index + 1,
+      partCount: manifest.parts.length,
+    });
+    const digest = await hash(file.slice(start, start + part.size), signal);
+    if (digest !== part.sha256) {
+      throw new BackupError(
+        'CHECKSUM',
+        'Исходный файл изменился. Начните отдельную резервную копию.',
+      );
+    }
+  }
+  assertNotAborted(signal);
+  const available = await transport.availableBackups(
+    [{ backup: entry, parts: manifest.parts }],
+    signal,
+  );
+  assertNotAborted(signal);
+  if (!available.has(entry.messageId)) {
+    throw new BackupError(
+      'MISSING_PART',
+      'Часть копии или её описание отсутствует либо изменено в Telegram. Чтобы создать новую копию, забудьте прогресс в разделе «Передачи» и запустите бэкап снова.',
+    );
+  }
+  return manifest;
 }
 
 export async function uploadBackupWithManifest(
@@ -61,54 +119,7 @@ export async function uploadBackupWithManifest(
   if (previous) {
     const committed = await transport.findBackup(checkpoint.id, signal);
     if (committed) {
-      if (committed.size !== file.size) {
-        throw new BackupError('INVALID_DATA', 'Размер сохранённой копии не совпадает с исходным.');
-      }
-      const manifest = manifestSchema.parse(await transport.loadManifest(committed, signal));
-      if (
-        manifest.id !== checkpoint.id ||
-        manifest.id !== committed.id ||
-        manifest.name !== file.name ||
-        manifest.size !== file.size ||
-        manifest.folder?.id !== folder?.id ||
-        manifest.folder?.key !== folder?.key
-      ) {
-        throw new BackupError(
-          'INVALID_DATA',
-          'Описание сохранённой копии не совпадает с исходным файлом.',
-        );
-      }
-      for (const part of manifest.parts) {
-        assertNotAborted(signal);
-        const start = part.index * manifest.chunkSize;
-        onProgress({
-          stage: 'hashing',
-          name: file.name,
-          completedBytes: start,
-          totalBytes: file.size,
-          part: part.index + 1,
-          partCount: manifest.parts.length,
-        });
-        const digest = await hash(file.slice(start, start + part.size), signal);
-        if (digest !== part.sha256) {
-          throw new BackupError(
-            'CHECKSUM',
-            'Исходный файл изменился. Начните отдельную резервную копию.',
-          );
-        }
-      }
-      assertNotAborted(signal);
-      const available = await transport.availableBackups(
-        [{ backup: committed, parts: manifest.parts }],
-        signal,
-      );
-      assertNotAborted(signal);
-      if (!available.has(committed.messageId)) {
-        throw new BackupError(
-          'MISSING_PART',
-          'Часть копии или её описание отсутствует либо изменено в Telegram. Чтобы создать новую копию, забудьте прогресс в разделе «Передачи» и запустите бэкап снова.',
-        );
-      }
+      const manifest = await verifyCommittedBackup(committed, file, checkpoint, transport, options);
       await store.remove(checkpoint.id);
       return { entry: committed, manifest };
     }
@@ -116,16 +127,24 @@ export async function uploadBackupWithManifest(
 
   for (const range of ranges) {
     assertNotAborted(signal);
-    onProgress({
-      stage: 'hashing',
+    const progress = {
       name: file.name,
       completedBytes: range.start,
       totalBytes: file.size,
       part: range.index + 1,
       partCount: ranges.length,
-    });
+    };
+    onProgress({ ...progress, stage: 'hashing' });
     const data = file.slice(range.start, range.end);
     const digest = await hash(data, signal);
+    const request = {
+      uploadId: checkpoint.id,
+      ...(folder ? { folderId: folder.id } : {}),
+      index: range.index,
+      size: range.size,
+      sha256: digest,
+      signal,
+    };
     const saved = checkpoint.parts[range.index];
     if (saved) {
       if (saved.sha256 !== digest) {
@@ -134,53 +153,30 @@ export async function uploadBackupWithManifest(
           'Исходный файл изменился. Начните отдельную резервную копию.',
         );
       }
-      if (!(await transport.hasPart(saved, signal))) {
+      if (!(await transport.hasPart(saved.messageId, request))) {
         throw new BackupError(
           'MISSING_PART',
-          'Часть незавершённой копии удалена из Telegram. Начните новую копию.',
+          'Часть незавершённой копии отсутствует или изменилась в Telegram. Забудьте прогресс в разделе «Передачи» и запустите копирование снова.',
         );
       }
       continue;
     }
 
     // A successful send may have been interrupted before its checkpoint was persisted.
-    const recovered = previous
-      ? await transport.findPart({
-          uploadId: checkpoint.id,
-          ...(folder ? { folderId: folder.id } : {}),
-          index: range.index,
-          size: range.size,
-          sha256: digest,
-          signal,
-        })
-      : undefined;
+    const recovered = previous ? await transport.findPart(request) : undefined;
     if (!recovered) {
-      onProgress({
-        stage: 'uploading',
-        name: file.name,
-        completedBytes: range.start,
-        totalBytes: file.size,
-        part: range.index + 1,
-        partCount: ranges.length,
-      });
+      onProgress({ ...progress, stage: 'uploading' });
     }
     const part =
       recovered ??
       (await transport.uploadPart({
-        uploadId: checkpoint.id,
-        ...(folder ? { folderId: folder.id } : {}),
-        index: range.index,
+        ...request,
         data,
-        sha256: digest,
-        signal,
         onProgress(uploaded) {
           onProgress({
+            ...progress,
             stage: 'uploading',
-            name: file.name,
             completedBytes: range.start + Math.min(range.size, uploaded),
-            totalBytes: file.size,
-            part: range.index + 1,
-            partCount: ranges.length,
           });
         },
       }));

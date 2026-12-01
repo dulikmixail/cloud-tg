@@ -1,5 +1,6 @@
 import { MEBIBYTE } from '@/domain/constants';
 import { assertNotAborted, BackupError } from '@/domain/errors';
+import { filePreviewFormat } from '@/domain/file-formats';
 import type { CatalogEntry } from '@/domain/manifest';
 import type { BackupReference, BackupTransport, ByteRange, TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
@@ -9,25 +10,6 @@ const IMAGE_PREVIEW_LIMIT = 32 * MEBIBYTE;
 const TEXT_PREVIEW_LIMIT = MEBIBYTE;
 const VIDEO_READ_LIMIT = 16 * MEBIBYTE;
 const THUMBNAIL_EDGE = 320;
-
-const IMAGE_MIME_TYPES = new Map([
-  ['jpg', 'image/jpeg'],
-  ['jpeg', 'image/jpeg'],
-  ['png', 'image/png'],
-  ['webp', 'image/webp'],
-  ['avif', 'image/avif'],
-  ['gif', 'image/gif'],
-  ['bmp', 'image/bmp'],
-  ['heic', 'image/heic'],
-  ['heif', 'image/heif'],
-  ['tif', 'image/tiff'],
-  ['tiff', 'image/tiff'],
-]);
-const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'm2ts']);
-const TEXT_EXTENSIONS = new Set(['txt', 'md', 'csv', 'json', 'log']);
-
-type PreviewFormat =
-  { readonly kind: 'image' | 'text'; readonly mimeType: string } | { readonly kind: 'video' };
 
 type PreviewSource = BackupReference & { readonly sha256?: string };
 
@@ -51,25 +33,6 @@ async function loadPreviewSource(
   }
   const { parts } = await transport.loadManifest(file, signal);
   return { backup: file, parts };
-}
-
-export function filePreviewFormat(name: string): PreviewFormat | undefined {
-  const dot = name.lastIndexOf('.');
-  if (dot < 0 || name.startsWith('._')) {
-    return undefined;
-  }
-  const extension = name.slice(dot + 1).toLowerCase();
-  const imageType = IMAGE_MIME_TYPES.get(extension);
-  if (imageType) {
-    return { kind: 'image', mimeType: imageType };
-  }
-  if (VIDEO_EXTENSIONS.has(extension)) {
-    return { kind: 'video' };
-  }
-  if (TEXT_EXTENSIONS.has(extension)) {
-    return { kind: 'text', mimeType: 'text/plain' };
-  }
-  return undefined;
 }
 
 export async function readPreviewRange(

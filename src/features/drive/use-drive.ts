@@ -7,14 +7,14 @@ import type { AppSession } from '@/application/session';
 import type { StorageDeletionPlan } from '@/application/storage-deletion';
 import { prepareStorageDeletion } from '@/application/storage-deletion';
 import { MEBIBYTE } from '@/domain/constants';
-import { assertNotAborted, isAbort } from '@/domain/errors';
+import { assertNotAborted, BackupError, isAbort } from '@/domain/errors';
 import type { FolderBackupProgress, FolderTarget } from '@/domain/folder-backup';
 import { backupFolder } from '@/domain/folder-backup';
 import type { FolderCatalogEntry, FolderFile } from '@/domain/folder-manifest';
-import type { FolderRestoreProgress, FolderRestoreSummary } from '@/domain/folder-restore';
+import type { FolderRestoreProgress } from '@/domain/folder-restore';
 import { loadFolderFileManifest, restoreFolder } from '@/domain/folder-restore';
-import type { CatalogEntry } from '@/domain/manifest';
-import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
+import type { CatalogEntry, Manifest } from '@/domain/manifest';
+import type { TransferProgress } from '@/domain/ports';
 import { restoreBackup } from '@/domain/restore';
 import type { DeletionScope } from '@/domain/storage-deletion';
 import { uploadBackup } from '@/domain/upload';
@@ -23,51 +23,16 @@ import { chooseDirectory, scanDirectory } from '@/infrastructure/directory';
 import { chooseDownloadSink, saveBlob } from '@/infrastructure/download';
 import { folderDestination } from '@/infrastructure/folder-destination';
 
+import type { DriveState, FolderSelection } from './drive-state';
+import {
+  initialDriveState,
+  NEW_FOLDER,
+  readCheckpointState,
+  selectSavedFolder,
+} from './drive-state';
 import { TransferSpeed } from './transfer-speed';
 
-export const NEW_FOLDER = 'new';
-
-export interface FolderSelection {
-  readonly directory: FileSystemDirectoryHandle;
-  readonly targets: readonly FolderTarget[];
-  readonly targetId: string;
-}
-
-export interface FolderCatalog {
-  readonly entries: readonly FolderCatalogEntry[];
-  readonly loading: boolean;
-  readonly error: string | undefined;
-}
-
-export interface FolderRestoreReport {
-  readonly name: string;
-  readonly destination: string;
-  readonly status: 'finished' | 'stopped';
-  readonly summary: FolderRestoreSummary;
-}
-
-export interface DriveState {
-  readonly entries: readonly CatalogEntry[];
-  readonly pending: readonly Checkpoint[];
-  readonly corrupt: CheckpointInspection['corrupt'];
-  readonly storageAvailable: boolean;
-  readonly checkpointWarning: string | undefined;
-  readonly loading: boolean;
-  readonly transferring: boolean;
-  readonly progress: TransferProgress | undefined;
-  readonly folderProgress: FolderBackupProgress | undefined;
-  readonly folderSelection: FolderSelection | undefined;
-  readonly folderCatalog: FolderCatalog;
-  readonly folderRestoreProgress: FolderRestoreProgress | 'loading' | undefined;
-  readonly folderRestoreReport: FolderRestoreReport | undefined;
-  readonly deletionPlan: StorageDeletionPlan | undefined;
-  readonly deletionProgress: string | undefined;
-  readonly bytesPerSecond: number | undefined;
-  readonly error: string | undefined;
-  readonly notice: string | undefined;
-}
-
-export interface DriveActions {
+interface DriveActions {
   readonly state: DriveState;
   readonly refresh: () => void;
   readonly refreshFolders: () => void;
@@ -89,67 +54,40 @@ export interface DriveActions {
 }
 
 export function useDrive(session: AppSession): DriveActions {
-  const [state, setState] = useState<DriveState>({
-    entries: [],
-    pending: [],
-    corrupt: [],
-    storageAvailable: true,
-    checkpointWarning: undefined,
-    loading: true,
-    transferring: false,
-    progress: undefined,
-    folderProgress: undefined,
-    folderSelection: undefined,
-    folderCatalog: { entries: [], loading: true, error: undefined },
-    folderRestoreProgress: undefined,
-    folderRestoreReport: undefined,
-    deletionPlan: undefined,
-    deletionProgress: undefined,
-    bytesPerSecond: undefined,
-    error: undefined,
-    notice: undefined,
-  });
+  const [state, setState] = useState(initialDriveState);
   const activeOperation = useRef<AbortController | undefined>(undefined);
-  const mounted = useRef(true);
+  const lifetime = useRef<AbortController>(null);
   const transferSpeed = useRef(new TransferSpeed());
   const lastProgress = useRef<
-    | { readonly time: number; readonly stage: TransferProgress['stage']; readonly part: number }
-    | undefined
+    (Pick<TransferProgress, 'name' | 'stage' | 'part'> & { readonly time: number }) | undefined
   >(undefined);
 
-  const reportError = useCallback((error: unknown): void => {
-    if (!mounted.current) {
+  const reportError = useCallback((error: unknown, abortNotice = 'Операция остановлена.'): void => {
+    if (!lifetime.current) {
       return;
     }
+    const stopped = isAbort(error);
     setState((current) => ({
       ...current,
-      error: isAbort(error) ? undefined : errorMessage(error),
-      notice: isAbort(error)
-        ? 'Операция остановлена. Загрузку можно продолжить, выбрав тот же файл.'
-        : undefined,
+      error: stopped ? undefined : errorMessage(error),
+      notice: stopped ? abortNotice : undefined,
     }));
   }, []);
 
   const load = useCallback(
     async (signal: AbortSignal): Promise<void> => {
-      const [catalog, checkpoints] = await Promise.allSettled([
-        session.transport.listBackups(signal),
-        session.checkpoints.inspect(session.transport.accountId),
+      const [catalog, checkpoints] = await Promise.all([
+        session.transport.listBackups(signal).then(
+          (entries) => ({ entries }),
+          (error: unknown) => ({ error: errorMessage(error) }),
+        ),
+        readCheckpointState(session),
       ]);
-      if (!signal.aborted && mounted.current) {
+      if (!signal.aborted) {
         setState((current) => ({
           ...current,
-          entries: catalog.status === 'fulfilled' ? catalog.value : current.entries,
-          pending: checkpoints.status === 'fulfilled' ? checkpoints.value.valid : [],
-          corrupt: checkpoints.status === 'fulfilled' ? checkpoints.value.corrupt : [],
-          storageAvailable: checkpoints.status === 'fulfilled',
-          checkpointWarning:
-            checkpoints.status === 'rejected'
-              ? 'Локальный прогресс недоступен. Новые загрузки остановлены; готовые копии можно восстановить.'
-              : checkpoints.value.corrupt.length > 0
-                ? `Найдено повреждённых записей прогресса: ${String(checkpoints.value.corrupt.length)}. Удалите их в разделе «Передачи».`
-                : undefined,
-          error: catalog.status === 'rejected' ? errorMessage(catalog.reason) : current.error,
+          ...catalog,
+          ...checkpoints,
           loading: false,
         }));
       }
@@ -161,14 +99,14 @@ export function useDrive(session: AppSession): DriveActions {
     async (signal: AbortSignal): Promise<void> => {
       try {
         const entries = await session.transport.listFolders(signal);
-        if (!signal.aborted && mounted.current) {
+        if (!signal.aborted) {
           setState((current) => ({
             ...current,
             folderCatalog: { entries, loading: false, error: undefined },
           }));
         }
       } catch (error) {
-        if (!signal.aborted && mounted.current) {
+        if (!signal.aborted) {
           setState((current) => ({
             ...current,
             folderCatalog: { ...current.folderCatalog, loading: false, error: errorMessage(error) },
@@ -180,8 +118,8 @@ export function useDrive(session: AppSession): DriveActions {
   );
 
   useEffect(() => {
-    mounted.current = true;
     const controller = new AbortController();
+    lifetime.current = controller;
     load(controller.signal).catch((error: unknown) => {
       if (controller.signal.aborted) {
         return;
@@ -191,7 +129,7 @@ export function useDrive(session: AppSession): DriveActions {
     });
     loadFolders(controller.signal).catch(reportError);
     return (): void => {
-      mounted.current = false;
+      lifetime.current = null;
       controller.abort();
       activeOperation.current?.abort();
     };
@@ -202,7 +140,7 @@ export function useDrive(session: AppSession): DriveActions {
       return;
     }
     const timer = window.setInterval(() => {
-      if (!mounted.current) {
+      if (!lifetime.current) {
         return;
       }
       const bytesPerSecond = transferSpeed.current.read(performance.now());
@@ -221,14 +159,20 @@ export function useDrive(session: AppSession): DriveActions {
     const previous = lastProgress.current;
     if (
       previous?.stage === progress.stage &&
+      previous.name === progress.name &&
       previous.part === progress.part &&
       now - previous.time < 100 &&
       progress.completedBytes < progress.totalBytes
     ) {
       return;
     }
-    lastProgress.current = { time: now, stage: progress.stage, part: progress.part };
-    if (mounted.current) {
+    lastProgress.current = {
+      time: now,
+      name: progress.name,
+      stage: progress.stage,
+      part: progress.part,
+    };
+    if (lifetime.current) {
       setState((current) => ({
         ...current,
         progress,
@@ -247,7 +191,7 @@ export function useDrive(session: AppSession): DriveActions {
   ): void {
     transferSpeed.current.reset();
     lastProgress.current = undefined;
-    if (mounted.current) {
+    if (lifetime.current) {
       setState((current) => ({
         ...current,
         ...activity,
@@ -257,8 +201,11 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
-  function begin(): AbortController | undefined {
-    if (activeOperation.current) {
+  async function runOperation<T>(
+    action: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T | undefined> {
+    const sessionSignal = lifetime.current?.signal;
+    if (activeOperation.current || !sessionSignal) {
       return undefined;
     }
     const controller = new AbortController();
@@ -272,43 +219,19 @@ export function useDrive(session: AppSession): DriveActions {
       error: undefined,
       notice: undefined,
     }));
-    return controller;
-  }
 
-  async function finish(controller: AbortController): Promise<void> {
+    let result: T;
     try {
-      if (mounted.current) {
-        try {
-          const inspection = await session.checkpoints.inspect(session.transport.accountId);
-          setState((current) => ({
-            ...current,
-            pending: inspection.valid,
-            corrupt: inspection.corrupt,
-            storageAvailable: true,
-            checkpointWarning:
-              inspection.corrupt.length > 0
-                ? `Найдено повреждённых записей прогресса: ${String(inspection.corrupt.length)}. Удалите их в разделе «Передачи».`
-                : undefined,
-          }));
-        } catch {
-          setState((current) => ({
-            ...current,
-            pending: [],
-            corrupt: [],
-            storageAvailable: false,
-            checkpointWarning:
-              'Локальный прогресс недоступен. Новые загрузки остановлены; готовые копии можно восстановить.',
-          }));
-        }
-      }
+      // File and directory pickers must start within the original click.
+      result = await action(controller.signal);
     } finally {
-      if (activeOperation.current === controller) {
-        activeOperation.current = undefined;
-        transferSpeed.current.reset();
-      }
-      if (mounted.current) {
+      const checkpoints = sessionSignal.aborted ? undefined : await readCheckpointState(session);
+      activeOperation.current = undefined;
+      transferSpeed.current.reset();
+      if (!sessionSignal.aborted) {
         setState((current) => ({
           ...current,
+          ...checkpoints,
           transferring: false,
           progress: undefined,
           folderProgress: undefined,
@@ -318,10 +241,11 @@ export function useDrive(session: AppSession): DriveActions {
         }));
       }
     }
+    return controller.signal.aborted ? undefined : result;
   }
 
   function addFiles(entries: readonly CatalogEntry[]): void {
-    if (mounted.current && entries.length > 0) {
+    if (lifetime.current && entries.length > 0) {
       const ids = new Set(entries.map((entry) => entry.id));
       setState((current) => ({
         ...current,
@@ -330,81 +254,31 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
-  async function performChooseFolder(): Promise<void> {
-    if (!state.storageAvailable || state.loading || state.folderCatalog.loading) {
+  async function performChooseFolder(signal: AbortSignal): Promise<void> {
+    const directory = await chooseDirectory();
+    if (!directory || signal.aborted) {
       return;
     }
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
-    try {
-      const directory = await chooseDirectory();
-      if (!directory || controller.signal.aborted) {
-        return;
-      }
-      const entries = await session.transport.listFolders(controller.signal);
-      const targets = entries.map((latest) => ({ id: latest.id, name: latest.name, latest }));
-      assertNotAborted(controller.signal);
-      if (mounted.current) {
-        setState((current) => ({
-          ...current,
-          folderCatalog: { entries, loading: false, error: undefined },
-          folderSelection: { directory, targets, targetId: targets.length === 0 ? NEW_FOLDER : '' },
-        }));
-      }
-    } catch (error) {
-      reportError(error);
-    } finally {
-      await finish(controller);
+    const entries = await session.transport.listFolders(signal);
+    const targets = entries.map((latest) => ({ id: latest.id, name: latest.name, latest }));
+    assertNotAborted(signal);
+    if (lifetime.current) {
+      setState((current) => ({
+        ...current,
+        folderCatalog: { entries, loading: false, error: undefined },
+        folderSelection: { directory, targets, targetId: targets.length === 0 ? NEW_FOLDER : '' },
+      }));
     }
   }
 
-  async function performFolderBackup(): Promise<void> {
-    const selection = state.folderSelection;
-    if (!selection || !state.storageAvailable || state.loading || state.folderCatalog.loading) {
-      return;
-    }
-    const target =
-      selection.targetId === NEW_FOLDER
-        ? { id: crypto.randomUUID(), name: selection.directory.name }
-        : selection.targets.find((item) => item.id === selection.targetId);
-    if (!target) {
-      return;
-    }
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
-    const { signal } = controller;
-    // Keep the ID for a retry even when Telegram's search has not indexed a new draft yet.
+  async function performFolderBackup(
+    selection: FolderSelection,
+    target: FolderTarget,
+    signal: AbortSignal,
+  ): Promise<void> {
     function rememberTarget(folder: FolderTarget): void {
-      if (mounted.current) {
-        setState((current) => {
-          if (!current.folderSelection) {
-            return current;
-          }
-          return {
-            ...current,
-            folderCatalog: folder.latest
-              ? {
-                  ...current.folderCatalog,
-                  entries: [
-                    folder.latest,
-                    ...current.folderCatalog.entries.filter((entry) => entry.id !== folder.id),
-                  ],
-                }
-              : current.folderCatalog,
-            folderSelection: {
-              ...current.folderSelection,
-              targets: [
-                folder,
-                ...current.folderSelection.targets.filter((item) => item.id !== folder.id),
-              ],
-              targetId: folder.id,
-            },
-          };
-        });
+      if (lifetime.current) {
+        setState((current) => selectSavedFolder(current, folder));
       }
     }
     rememberTarget(target);
@@ -429,7 +303,7 @@ export function useDrive(session: AppSession): DriveActions {
         },
         onTransferProgress: updateProgress,
       });
-      if (mounted.current) {
+      if (lifetime.current) {
         const status = result.saved ? 'Копия папки сохранена.' : 'Копия папки актуальна.';
         setState((current) => ({
           ...current,
@@ -437,7 +311,7 @@ export function useDrive(session: AppSession): DriveActions {
         }));
       }
     } catch (error) {
-      if (mounted.current) {
+      if (lifetime.current) {
         if (signal.aborted || isAbort(error)) {
           setState((current) => ({
             ...current,
@@ -450,21 +324,15 @@ export function useDrive(session: AppSession): DriveActions {
       }
     } finally {
       addFiles(added.toReversed());
-      await finish(controller);
     }
   }
 
-  async function performFolderRestore(entry: FolderCatalogEntry): Promise<void> {
-    if (entry.fileCount === null || state.folderCatalog.loading) {
-      return;
-    }
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
-    const { signal } = controller;
+  async function performFolderRestore(
+    entry: FolderCatalogEntry,
+    signal: AbortSignal,
+  ): Promise<void> {
     function reportFailure(error: unknown): void {
-      if (!mounted.current) {
+      if (!lifetime.current) {
         return;
       }
       if (signal.aborted || isAbort(error)) {
@@ -484,7 +352,7 @@ export function useDrive(session: AppSession): DriveActions {
         return;
       }
       assertNotAborted(signal);
-      if (mounted.current) {
+      if (lifetime.current) {
         setState((current) => ({
           ...current,
           folderRestoreProgress: 'loading',
@@ -504,7 +372,7 @@ export function useDrive(session: AppSession): DriveActions {
           onTransferProgress: updateProgress,
         },
       );
-      if (mounted.current) {
+      if (lifetime.current) {
         setState((current) => ({
           ...current,
           folderRestoreReport: {
@@ -520,179 +388,140 @@ export function useDrive(session: AppSession): DriveActions {
       }
     } catch (error) {
       reportFailure(error);
-    } finally {
-      await finish(controller);
     }
   }
 
-  async function performUpload(files: readonly File[]): Promise<void> {
-    if (!state.storageAvailable) {
-      reportError(new Error('Локальный прогресс недоступен. Загрузка остановлена.'));
-      return;
-    }
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
-    try {
-      let count = 0;
-      for (const file of files) {
-        if (session.mode === 'demo' && file.size > 32 * MEBIBYTE) {
-          throw new Error('DEMO_SIZE_LIMIT');
-        }
-        const entry = await uploadBackup(file, session.transport, session.checkpoints, {
-          signal: controller.signal,
-          onProgress: updateProgress,
-          ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE } : {}),
-        });
-        count += 1;
-        addFiles([entry]);
+  async function performUpload(files: readonly File[], signal: AbortSignal): Promise<void> {
+    let count = 0;
+    for (const file of files) {
+      if (session.mode === 'demo' && file.size > 32 * MEBIBYTE) {
+        throw new BackupError(
+          'LIMIT',
+          'В деморежиме можно проверить файлы до 32 МиБ. Для больших файлов подключите Telegram.',
+        );
       }
-      if (mounted.current) {
-        setState((current) => ({
-          ...current,
-          notice: `Сохранено файлов: ${String(count)}. Копии готовы к восстановлению.`,
-        }));
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message === 'DEMO_SIZE_LIMIT') {
-        setState((current) => ({
-          ...current,
-          error:
-            'В деморежиме можно проверить файлы до 32 МиБ. Для больших файлов подключите Telegram.',
-        }));
-      } else {
-        reportError(error);
-      }
-    } finally {
-      await finish(controller);
-    }
-  }
-
-  async function performRestore(entry: CatalogEntry, folderFile?: FolderFile): Promise<void> {
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
-    // A save picker requires the original user gesture, before any Telegram request.
-    let sink: Awaited<ReturnType<typeof chooseDownloadSink>> | undefined;
-    try {
-      sink = await chooseDownloadSink(entry.name, entry.size);
-      const manifest = folderFile
-        ? await loadFolderFileManifest(folderFile, session.transport, controller.signal)
-        : await session.transport.loadManifest(entry, controller.signal);
-      const destination = sink;
-      sink = undefined;
-      await restoreBackup(manifest, session.transport, destination, {
-        signal: controller.signal,
+      const entry = await uploadBackup(file, session.transport, session.checkpoints, {
+        signal,
         onProgress: updateProgress,
-        ...(folderFile ? { expectedSha256: folderFile.sha256 } : {}),
+        ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE } : {}),
       });
-      if (mounted.current) {
-        setState((current) => ({
-          ...current,
-          notice: 'Файл восстановлен. Все контрольные суммы совпали.',
-        }));
-      }
-    } catch (error) {
-      if (sink) {
-        await sink.abort().catch(reportError);
-      }
-      reportError(error);
-    } finally {
-      await finish(controller);
+      count += 1;
+      addFiles([entry]);
+    }
+    if (lifetime.current) {
+      setState((current) => ({
+        ...current,
+        notice: `Сохранено файлов: ${String(count)}. Копии готовы к восстановлению.`,
+      }));
     }
   }
 
-  async function performExport(entry: CatalogEntry): Promise<void> {
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
+  async function performRestore(
+    entry: CatalogEntry,
+    signal: AbortSignal,
+    folderFile?: FolderFile,
+  ): Promise<void> {
+    // A save picker requires the original user gesture, before any Telegram request.
+    const sink = await chooseDownloadSink(entry.name, entry.size);
+    let manifest: Manifest;
     try {
-      const manifest = await session.transport.loadManifest(entry, controller.signal);
-      saveBlob(
-        new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }),
-        `${manifest.id}.cloudtg.json`,
-      );
+      manifest = folderFile
+        ? await loadFolderFileManifest(folderFile, session.transport, signal)
+        : await session.transport.loadManifest(entry, signal);
     } catch (error) {
-      reportError(error);
-    } finally {
-      await finish(controller);
+      await sink.abort().catch(reportError);
+      throw error;
+    }
+    await restoreBackup(manifest, session.transport, sink, {
+      signal,
+      onProgress: updateProgress,
+      ...(folderFile ? { expectedSha256: folderFile.sha256 } : {}),
+    });
+    if (lifetime.current) {
+      setState((current) => ({
+        ...current,
+        notice: 'Файл восстановлен. Все контрольные суммы совпали.',
+      }));
     }
   }
 
-  async function performDelete(entries: readonly CatalogEntry[]): Promise<void> {
-    if (entries.length === 0) {
-      return;
-    }
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
+  async function performExport(entry: CatalogEntry, signal: AbortSignal): Promise<void> {
+    const manifest = await session.transport.loadManifest(entry, signal);
+    assertNotAborted(signal);
+    saveBlob(
+      new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }),
+      `${manifest.id}.cloudtg.json`,
+    );
+  }
+
+  async function performDelete(
+    entries: readonly CatalogEntry[],
+    signal: AbortSignal,
+  ): Promise<void> {
     let deleted = 0;
     let failed = 0;
     let firstError: unknown;
-    let cleanupFailed = 0;
-    try {
-      for (const entry of entries) {
-        if (controller.signal.aborted) {
+    let cleanupFailed = false;
+    let stopped = false;
+    for (const entry of entries) {
+      try {
+        assertNotAborted(signal);
+        await session.transport.deleteBackup(entry, signal);
+      } catch (error) {
+        if (signal.aborted || isAbort(error)) {
+          stopped = true;
           break;
         }
-        try {
-          await session.transport.deleteBackup(entry, controller.signal);
-          deleted += 1;
-          if (mounted.current) {
-            setState((current) => ({
-              ...current,
-              entries: current.entries.filter((item) => item.id !== entry.id),
-            }));
-          }
-          try {
-            await session.checkpoints.remove(entry.id);
-          } catch {
-            cleanupFailed += 1;
-          }
-        } catch (error) {
-          if (isAbort(error)) {
-            break;
-          }
-          failed += 1;
-          firstError ??= error;
-        }
+        failed += 1;
+        firstError ??= error;
+        continue;
       }
-      if (failed > 0) {
-        await load(new AbortController().signal).catch(reportError);
-      }
-      if (mounted.current) {
+      deleted += 1;
+      if (lifetime.current) {
         setState((current) => ({
           ...current,
-          notice:
-            deleted === 0
-              ? undefined
-              : deleted === 1 && entries.length === 1
-                ? `Копия «${entries[0]?.name ?? ''}» удалена.`
-                : `Удалено файлов: ${String(deleted)}.`,
-          error:
-            failed > 0
-              ? `Не удалось удалить файлов: ${String(failed)}. ${errorMessage(firstError)}`
-              : cleanupFailed > 0
-                ? 'Копии удалены, но локальный прогресс очистить не удалось.'
-                : undefined,
+          entries: current.entries.filter((item) => item.id !== entry.id),
         }));
       }
-    } catch (error) {
-      reportError(error);
-      // Telegram may have deleted some messages before an error. Refresh the
-      // catalog so the UI reflects what remains and deletion can be retried.
-      await load(new AbortController().signal).catch(reportError);
-    } finally {
-      await finish(controller);
+      try {
+        await session.checkpoints.remove(entry.id);
+      } catch {
+        cleanupFailed = true;
+      }
     }
+    const refreshSignal = lifetime.current?.signal;
+    if (!refreshSignal) {
+      return;
+    }
+    if (stopped || failed > 0) {
+      // Some remote documents may already have been deleted. Use the session's live signal.
+      await load(refreshSignal);
+    }
+    if (refreshSignal.aborted) {
+      return;
+    }
+    let notice = `Удалено файлов: ${String(deleted)}.`;
+    if (stopped) {
+      notice = `Удаление остановлено. ${notice}`;
+    } else if (deleted === 1 && entries.length === 1 && entries[0]) {
+      notice = `Копия «${entries[0].name}» удалена.`;
+    }
+    const warnings: string[] = [];
+    if (failed > 0) {
+      warnings.push(`Не удалось удалить файлов: ${String(failed)}. ${errorMessage(firstError)}`);
+    }
+    if (cleanupFailed) {
+      warnings.push('Не удалось очистить локальный прогресс.');
+    }
+    setState((current) => ({
+      ...current,
+      notice,
+      error: warnings.length > 0 ? [notice, ...warnings].join(' ') : current.error,
+    }));
   }
 
   function showDeletionProgress(progress: string, remaining?: number): void {
-    if (mounted.current) {
+    if (lifetime.current) {
       setState((current) => ({
         ...current,
         deletionProgress:
@@ -704,35 +533,30 @@ export function useDrive(session: AppSession): DriveActions {
   }
 
   async function prepareDeletion(scope: DeletionScope): Promise<void> {
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
-    const progress = 'Проверяем документы для удаления…';
-    showDeletionProgress(progress);
-    let plan: StorageDeletionPlan | undefined;
-    try {
-      plan = await prepareStorageDeletion(
-        scope,
-        session.transport,
-        session.checkpoints,
-        controller.signal,
-        (remaining) => {
-          showDeletionProgress(progress, remaining);
-        },
-      );
-    } catch (error) {
-      if (mounted.current) {
-        setState((current) => ({
-          ...current,
-          error: isAbort(error) ? undefined : errorMessage(error),
-          notice: isAbort(error) ? 'Проверка остановлена.' : undefined,
-        }));
+    const plan = await runOperation(async (signal) => {
+      const progress = 'Проверяем документы для удаления…';
+      showDeletionProgress(progress);
+      try {
+        return await prepareStorageDeletion(
+          scope,
+          session.transport,
+          session.checkpoints,
+          signal,
+          (remaining) => {
+            showDeletionProgress(progress, remaining);
+          },
+        );
+      } catch (error) {
+        if (!isAbort(error)) {
+          throw error;
+        }
+        if (lifetime.current) {
+          setState((current) => ({ ...current, notice: 'Проверка остановлена.' }));
+        }
+        return undefined;
       }
-    } finally {
-      await finish(controller);
-    }
-    if (plan && !controller.signal.aborted && mounted.current) {
+    });
+    if (plan) {
       const { files, folders, parts } = plan.counts;
       if (files + folders + parts + plan.checkpointCount === 0) {
         const message = plan.checkpointsUnavailable
@@ -745,15 +569,10 @@ export function useDrive(session: AppSession): DriveActions {
     }
   }
 
-  async function performStorageDeletion(): Promise<void> {
-    const plan = state.deletionPlan;
-    if (!plan) {
-      return;
-    }
-    const controller = begin();
-    if (!controller) {
-      return;
-    }
+  async function performStorageDeletion(
+    plan: StorageDeletionPlan,
+    signal: AbortSignal,
+  ): Promise<void> {
     const total = plan.counts.parts + plan.counts.files + plan.counts.folders;
     const initialProgress =
       total === 0 ? 'Очищаем записи прогресса…' : 'Сверяем подтверждённые документы…';
@@ -772,81 +591,95 @@ export function useDrive(session: AppSession): DriveActions {
           : `Удалено ${String(deleted)} из ${String(total)} документов`;
       showDeletionProgress(progress, remaining);
     }
-    let result: Awaited<ReturnType<StorageDeletionPlan['run']>> | undefined;
-    let failure: unknown;
-    try {
-      result = await plan.run(
-        controller.signal,
+    const outcome = await plan
+      .run(
+        signal,
         (count) => {
           deleted = count;
           showProgress();
         },
         showProgress,
+      )
+      .then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
       );
-    } catch (error) {
-      failure = error;
+    const refreshSignal = lifetime.current?.signal;
+    if (!refreshSignal) {
+      return;
     }
-    try {
-      if (mounted.current) {
-        const signal = new AbortController().signal;
-        await Promise.allSettled([load(signal), loadFolders(signal)]);
-      }
-      if (mounted.current) {
-        const { messageIds, clearedCheckpoints, cleanupFailed } = result ?? {};
-        const removed = new Set(messageIds);
+    await Promise.all([load(refreshSignal), loadFolders(refreshSignal)]);
+    if (refreshSignal.aborted) {
+      return;
+    }
+    if ('error' in outcome) {
+      const count = `Подтверждено удаление документов: ${String(deleted)}.`;
+      if (signal.aborted || isAbort(outcome.error)) {
         setState((current) => ({
           ...current,
-          entries: current.entries.filter((entry) => !removed.has(entry.messageId)),
-          folderCatalog: {
-            ...current.folderCatalog,
-            entries: current.folderCatalog.entries.filter((entry) => !removed.has(entry.messageId)),
-          },
-          notice: result
-            ? `Удалено документов: ${String(result.deleted)}. Очищено записей прогресса: ${String(clearedCheckpoints)}.`
-            : controller.signal.aborted || isAbort(failure)
-              ? `Удаление остановлено. Подтверждено удаление документов: ${String(deleted)}. Запустите проверку снова для оставшихся.`
-              : undefined,
-          error: result
-            ? cleanupFailed
-              ? 'Документы удалены. Проверьте доступ к локальному прогрессу и повторите очистку записей.'
-              : current.error
-            : controller.signal.aborted || isAbort(failure)
-              ? current.error
-              : `Удаление прервано. Подтверждено удаление документов: ${String(deleted)}. ${errorMessage(failure)}`,
+          notice: `Удаление остановлено. ${count} Запустите проверку снова для оставшихся.`,
+        }));
+      } else {
+        setState((current) => ({
+          ...current,
+          error: `Удаление прервано. ${count} ${errorMessage(outcome.error)}`,
         }));
       }
-    } finally {
-      await finish(controller);
+      return;
     }
+    const { messageIds, clearedCheckpoints, cleanupFailed } = outcome.result;
+    const removed = new Set(messageIds);
+    setState((current) => ({
+      ...current,
+      entries: current.entries.filter((entry) => !removed.has(entry.messageId)),
+      folderCatalog: {
+        ...current.folderCatalog,
+        entries: current.folderCatalog.entries.filter((entry) => !removed.has(entry.messageId)),
+      },
+      notice: `Удалено документов: ${String(outcome.result.deleted)}. Очищено записей прогресса: ${String(clearedCheckpoints)}.`,
+      error: cleanupFailed
+        ? 'Документы удалены. Проверьте доступ к локальному прогрессу и повторите очистку записей.'
+        : current.error,
+    }));
   }
 
   return {
     state,
     refresh(): void {
-      if (activeOperation.current) {
+      if (!lifetime.current || activeOperation.current || state.loading) {
         return;
       }
       setState((current) => ({ ...current, loading: true, error: undefined }));
-      load(new AbortController().signal).catch((error: unknown) => {
+      load(lifetime.current.signal).catch((error: unknown) => {
         reportError(error);
         setState((current) => ({ ...current, loading: false }));
       });
     },
     refreshFolders(): void {
-      if (activeOperation.current || state.folderCatalog.loading) {
+      if (!lifetime.current || activeOperation.current || state.folderCatalog.loading) {
         return;
       }
       setState((current) => ({
         ...current,
         folderCatalog: { ...current.folderCatalog, loading: true, error: undefined },
       }));
-      loadFolders(new AbortController().signal).catch(reportError);
+      loadFolders(lifetime.current.signal).catch(reportError);
     },
     upload(files): void {
-      performUpload(files).catch(reportError);
+      if (!state.storageAvailable) {
+        reportError(
+          new BackupError('STORAGE', 'Локальный прогресс недоступен. Загрузка остановлена.'),
+        );
+        return;
+      }
+      runOperation((signal) => performUpload(files, signal)).catch((error: unknown) => {
+        reportError(error, 'Загрузка остановлена. Чтобы продолжить, выберите тот же файл.');
+      });
     },
     chooseFolder(): void {
-      performChooseFolder().catch(reportError);
+      if (state.storageAvailable && !state.loading && !state.folderCatalog.loading) {
+        runOperation(performChooseFolder).catch(reportError);
+      }
     },
     selectFolderTarget(targetId): void {
       if (activeOperation.current) {
@@ -859,40 +692,52 @@ export function useDrive(session: AppSession): DriveActions {
       );
     },
     saveFolder(): void {
-      performFolderBackup().catch(reportError);
+      const selection = state.folderSelection;
+      if (!selection || !state.storageAvailable || state.loading || state.folderCatalog.loading) {
+        return;
+      }
+      const target =
+        selection.targetId === NEW_FOLDER
+          ? { id: crypto.randomUUID(), name: selection.directory.name }
+          : selection.targets.find((item) => item.id === selection.targetId);
+      if (!target) {
+        return;
+      }
+      runOperation((signal) => performFolderBackup(selection, target, signal)).catch(reportError);
     },
     restoreFolder(entry): void {
-      performFolderRestore(entry).catch(reportError);
+      if (entry.fileCount !== null && !state.folderCatalog.loading) {
+        runOperation((signal) => performFolderRestore(entry, signal)).catch(reportError);
+      }
     },
     restoreFolderFile(file): void {
-      performRestore(file.backup, file).catch(reportError);
+      runOperation((signal) => performRestore(file.backup, signal, file)).catch(reportError);
     },
     restore(entry): void {
-      performRestore(entry).catch(reportError);
+      runOperation((signal) => performRestore(entry, signal)).catch(reportError);
     },
     exportManifest(entry): void {
-      performExport(entry).catch(reportError);
+      runOperation((signal) => performExport(entry, signal)).catch(reportError);
     },
     deleteBackups(entries): void {
-      performDelete(entries).catch(reportError);
+      if (entries.length > 0) {
+        runOperation((signal) => performDelete(entries, signal)).catch(reportError);
+      }
     },
     prepareDeletion(scope): void {
       prepareDeletion(scope).catch(reportError);
     },
     confirmDeletion(): void {
-      performStorageDeletion().catch(reportError);
+      const plan = state.deletionPlan;
+      if (plan) {
+        runOperation((signal) => performStorageDeletion(plan, signal)).catch(reportError);
+      }
     },
     cancelDeletion(): void {
       setState((current) => ({ ...current, deletionPlan: undefined }));
     },
     forgetCheckpoint(id): void {
-      if (activeOperation.current) {
-        return;
-      }
-      session.checkpoints
-        .remove(id)
-        .then(() => load(new AbortController().signal))
-        .catch(reportError);
+      runOperation(() => session.checkpoints.remove(id)).catch(reportError);
     },
     pause(): void {
       activeOperation.current?.abort();

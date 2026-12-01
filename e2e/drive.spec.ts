@@ -339,6 +339,13 @@ test('paginates the catalog and selects only files on the current page', async (
   await expect(selectAll).not.toBeChecked();
   await selectAll.check();
   await expect(page.getByText('Выбрано: 28')).toBeVisible();
+  await page.getByRole('button', { name: 'Передачи', exact: true }).click();
+  await expect(pages).toHaveCount(0);
+  await page.getByRole('button', { name: 'Мой диск', exact: true }).click();
+  await expect(pages).toContainText('2 из 2');
+  await expect(page.getByText('Выбрано: 28')).toBeVisible();
+  await expect(selectAll).toBeChecked();
+  await expect(page.getByLabel('Сортировка')).toHaveValue('name');
   await previous.click();
   await selectAll.uncheck();
   await expect(page.getByText('Выбрано: 3')).toBeVisible();

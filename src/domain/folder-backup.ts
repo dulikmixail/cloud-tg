@@ -1,7 +1,7 @@
 import { DEFAULT_CHUNK_SIZE } from './constants';
 import { assertNotAborted, BackupError } from './errors';
 import type { FolderCatalogEntry, FolderFile, FolderManifest } from './folder-manifest';
-import { folderFileKey, isNewerFolderEntry } from './folder-manifest';
+import { folderFileKey, isNewerFolderEntry, sameFolderContents } from './folder-manifest';
 import type { BlobHasher } from './hashing';
 import { hashBlob } from './hashing';
 import type { CatalogEntry } from './manifest';
@@ -216,11 +216,7 @@ export async function backupFolder(
     directories,
     files,
   };
-  if (
-    previous?.status === 'complete' &&
-    JSON.stringify(previous.directories) === JSON.stringify(directories) &&
-    JSON.stringify(previous.files) === JSON.stringify(files)
-  ) {
+  if (previous?.status === 'complete' && sameFolderContents(previous, manifest)) {
     return { uploaded, reused, saved: false };
   }
   onProgress({ stage: 'committing', total, uploaded, reused });

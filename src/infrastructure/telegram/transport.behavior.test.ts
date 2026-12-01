@@ -1,7 +1,7 @@
 import type { TelegramClient } from '@mtcute/web';
 import { describe, expect, it, vi } from 'vitest';
 
-import { hashBlob } from '@/domain/hashing';
+import { fingerprintFile, hashBlob } from '@/domain/hashing';
 import { uploadBackup } from '@/domain/upload';
 import { MemoryCheckpoints } from '@/infrastructure/demo';
 
@@ -18,6 +18,44 @@ async function collect(bytes: AsyncIterable<Uint8Array>): Promise<Uint8Array[]> 
 }
 
 describe('Telegram file adapter', () => {
+  it('keeps the checkpoint if a same-size document no longer identifies the saved part', async () => {
+    const file = new File(['data'], 'copy.txt');
+    const operationSignal = signal();
+    const store = new MemoryCheckpoints();
+    const checkpoint = {
+      id: crypto.randomUUID(),
+      accountId: 'account',
+      name: file.name,
+      size: file.size,
+      mimeType: file.type,
+      lastModified: file.lastModified,
+      fingerprint: await fingerprintFile(file, operationSignal),
+      chunkSize: 4,
+      createdAt: new Date().toISOString(),
+      parts: [{ index: 0, messageId: 42, size: 4, sha256: await hashBlob(file, operationSignal) }],
+    };
+    await store.put(checkpoint);
+    const client = {
+      withParams: vi.fn().mockReturnThis(),
+      iterSearchMessages: vi.fn().mockReturnValue([]),
+      getMessages: vi
+        .fn()
+        .mockResolvedValue([{ id: 42, text: '', media: { type: 'document', fileSize: 4 } }]),
+      uploadFile: vi.fn(),
+      sendMedia: vi.fn().mockResolvedValue({ id: 43 }),
+    };
+    const transport = new TelegramTransport(client as unknown as TelegramClient, 'account');
+    await expect(
+      uploadBackup(file, transport, store, {
+        signal: operationSignal,
+        onProgress: vi.fn(),
+      }),
+    ).rejects.toMatchObject({ code: 'MISSING_PART' });
+    expect(await store.list('account')).toEqual([checkpoint]);
+    expect(client.uploadFile).not.toHaveBeenCalled();
+    expect(client.sendMedia).not.toHaveBeenCalled();
+  });
+
   it('resolves a fresh file reference by message ID before downloading', async () => {
     const media = { type: 'document', fileSize: 4, fileId: 'fresh-reference' };
     const client = {

@@ -3,7 +3,7 @@ import { TelegramClient, tl } from '@mtcute/web';
 import { deleteDB } from 'idb';
 
 import type { AppSession } from '@/application/session';
-import { BackupError } from '@/domain/errors';
+import { assertNotAborted, BackupError } from '@/domain/errors';
 import { IndexedDbCheckpoints } from '@/infrastructure/checkpoints';
 import type { Credentials } from '@/infrastructure/credentials';
 import { clearCredentials } from '@/infrastructure/credentials';
@@ -25,6 +25,16 @@ export type SignInResult =
 
 function profile(user: User): TelegramProfile {
   return { id: String(user.id), name: user.displayName };
+}
+
+async function requestSignInStep<T>(signal: AbortSignal, send: () => Promise<T>): Promise<T> {
+  assertNotAborted(signal);
+  try {
+    return await send();
+  } finally {
+    // Closing the dialog takes precedence over a late reply, including a request for 2FA.
+    assertNotAborted(signal);
+  }
 }
 
 async function lockSession(): Promise<() => void> {
@@ -77,7 +87,9 @@ export class TelegramGateway {
   }
 
   public async sendCode(phone: string, signal: AbortSignal): Promise<CodeResult> {
-    const result = await this.client.sendCode({ phone, abortSignal: signal });
+    const result = await requestSignInStep(signal, () =>
+      this.client.sendCode({ phone, abortSignal: signal }),
+    );
     if ('phoneCodeHash' in result) {
       return { type: 'code', hash: result.phoneCodeHash };
     }
@@ -91,12 +103,9 @@ export class TelegramGateway {
     signal: AbortSignal,
   ): Promise<SignInResult> {
     try {
-      const user = await this.client.signIn({
-        phone,
-        phoneCodeHash: hash,
-        phoneCode: code,
-        abortSignal: signal,
-      });
+      const user = await requestSignInStep(signal, () =>
+        this.client.signIn({ phone, phoneCodeHash: hash, phoneCode: code, abortSignal: signal }),
+      );
       return { type: 'ready', profile: profile(user) };
     } catch (error) {
       if (tl.RpcError.is(error, 'SESSION_PASSWORD_NEEDED')) {
@@ -107,7 +116,10 @@ export class TelegramGateway {
   }
 
   public async checkPassword(password: string, signal: AbortSignal): Promise<TelegramProfile> {
-    return profile(await this.client.checkPassword({ password, abortSignal: signal }));
+    const user = await requestSignInStep(signal, () =>
+      this.client.checkPassword({ password, abortSignal: signal }),
+    );
+    return profile(user);
   }
 
   public close(): Promise<void> {

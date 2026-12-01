@@ -88,6 +88,36 @@ export type Manifest = z.infer<typeof manifestSchema>;
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
 export type FolderFileOrigin = z.infer<typeof folderFileOriginSchema>;
 
+export function matchesMetadata(actual: Metadata | undefined, expected: Metadata): boolean {
+  return (
+    actual?.id === expected.id &&
+    actual.name === expected.name &&
+    actual.size === expected.size &&
+    actual.createdAt === expected.createdAt &&
+    actual.partCount === expected.partCount &&
+    actual.folder?.id === expected.folder?.id &&
+    actual.folder?.key === expected.folder?.key
+  );
+}
+
+export function sameParts(left: readonly Part[], right: readonly Part[]): boolean {
+  if (left === right) {
+    return true;
+  }
+  return (
+    left.length === right.length &&
+    left.every((part, index) => {
+      const other = right[index];
+      return (
+        other?.messageId === part.messageId &&
+        other.index === part.index &&
+        other.size === part.size &&
+        other.sha256 === part.sha256
+      );
+    })
+  );
+}
+
 export function parseManifest(text: string): Manifest {
   if (new TextEncoder().encode(text).byteLength > MAX_MANIFEST_SIZE) {
     throw new BackupError('INVALID_DATA', 'Описание резервной копии слишком большое.');

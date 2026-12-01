@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { fileCategory, fileExtension, filePreviewFormat } from '@/domain/file-formats';
 import type { FolderFile } from '@/domain/folder-manifest';
 import type { Part } from '@/domain/manifest';
 import type { ByteRange } from '@/domain/ports';
 
-import { filePreviewFormat, readPreviewRange } from './file-preview';
+import { readPreviewRange } from './file-preview';
 
 const hash = 'a'.repeat(64);
 const file: FolderFile = {
@@ -58,4 +59,14 @@ describe('ranges for video previews', () => {
 it('treats macOS metadata sidecars with image extensions as downloadable files', () => {
   expect(filePreviewFormat('Фото.png')).toMatchObject({ kind: 'image' });
   expect(filePreviewFormat('._Фото.png')).toBeUndefined();
+});
+
+it('uses the same image extensions in catalog filters and previews', () => {
+  for (const name of ['photo.AVIF', 'scan.tiff', 'photo.HeIf', 'drawing.bmp']) {
+    expect(fileCategory(fileExtension(name))).toBe('images');
+    expect(filePreviewFormat(name)?.kind).toBe('image');
+  }
+  expect(fileCategory(fileExtension('png'))).toBe('other');
+  expect(fileCategory(fileExtension('drawing.svg'))).toBe('images');
+  expect(filePreviewFormat('drawing.svg')).toBeUndefined();
 });

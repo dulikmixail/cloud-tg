@@ -1,24 +1,13 @@
-import {
-  ArrowDownToLine,
-  Braces,
-  File,
-  FileArchive,
-  FileCode2,
-  FileImage,
-  FileText,
-  Music2,
-  ShieldCheck,
-  Trash2,
-  Video,
-} from 'lucide-react';
+import { ArrowDownToLine, Braces, ShieldCheck, Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
 
+import { filePreviewFormat } from '@/domain/file-formats';
 import type { CatalogEntry } from '@/domain/manifest';
-import { filePreviewFormat } from '@/infrastructure/file-preview';
 
+import { FileIcon } from './file-icon';
 import type { ThumbnailLoader } from './file-preview';
 import { FileThumbnail } from './file-preview';
-import { extension, formatBytes, formatDate } from './format';
+import { formatBytes, formatDate } from './format';
 
 interface FileTableProps {
   readonly entries: readonly CatalogEntry[];
@@ -31,57 +20,6 @@ interface FileTableProps {
   readonly onRestore: (entry: CatalogEntry) => void;
   readonly onExport: (entry: CatalogEntry) => void;
   readonly onDelete: (entry: CatalogEntry) => void;
-}
-
-export function FileIcon({ name }: { readonly name: string }): JSX.Element {
-  const ext = extension(name);
-  if (['zip', 'rar', '7z', 'gz', 'tar'].includes(ext)) {
-    return (
-      <span className="file-icon file-icon-amber">
-        <FileArchive aria-hidden="true" />
-      </span>
-    );
-  }
-  if (['png', 'jpg', 'jpeg', 'webp', 'svg', 'heic'].includes(ext)) {
-    return (
-      <span className="file-icon file-icon-rose">
-        <FileImage aria-hidden="true" />
-      </span>
-    );
-  }
-  if (['mp4', 'mov', 'mkv', 'webm'].includes(ext)) {
-    return (
-      <span className="file-icon file-icon-purple">
-        <Video aria-hidden="true" />
-      </span>
-    );
-  }
-  if (['mp3', 'wav', 'flac', 'ogg'].includes(ext)) {
-    return (
-      <span className="file-icon file-icon-purple">
-        <Music2 aria-hidden="true" />
-      </span>
-    );
-  }
-  if (['json', 'ts', 'js', 'html', 'css'].includes(ext)) {
-    return (
-      <span className="file-icon file-icon-green">
-        <FileCode2 aria-hidden="true" />
-      </span>
-    );
-  }
-  if (['md', 'txt', 'pdf', 'doc', 'docx'].includes(ext)) {
-    return (
-      <span className="file-icon file-icon-blue">
-        <FileText aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <span className="file-icon">
-      <File aria-hidden="true" />
-    </span>
-  );
 }
 
 function FileName({

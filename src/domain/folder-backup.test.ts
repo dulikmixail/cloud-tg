@@ -12,15 +12,14 @@ import { noProgress, RecordingSink, signal } from './test-helpers';
 function source(
   entries: ReadonlyArray<readonly [string, string]>,
   directories: string[] = [],
+  lastModified = 42,
 ): FolderSource {
   return {
     directories,
     files: entries.map(([path, text]) => ({
       path,
       open: () =>
-        Promise.resolve(
-          new File([text], path.slice(path.lastIndexOf('/') + 1), { lastModified: 42 }),
-        ),
+        Promise.resolve(new File([text], path.slice(path.lastIndexOf('/') + 1), { lastModified })),
     })),
   };
 }
@@ -139,6 +138,27 @@ describe('folder backup', () => {
     expect(await app.latest()).toEqual(before);
   });
 
+  it('updates the snapshot for a new timestamp or empty directory without uploading file data', async () => {
+    const app = fixture();
+    const files = [['a.txt', 'a']] as const;
+    await app.run(source(files));
+    const upload = vi.spyOn(app.transport, 'uploadPart');
+
+    await expect(app.run(source(files, [], 43))).resolves.toEqual({
+      uploaded: 0,
+      reused: 1,
+      saved: true,
+    });
+    expect((await app.manifest()).files[0]?.lastModified).toBe(43);
+    await expect(app.run(source(files, ['empty'], 43))).resolves.toEqual({
+      uploaded: 0,
+      reused: 1,
+      saved: true,
+    });
+    expect((await app.manifest()).directories).toEqual(['empty']);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
   it('detects content changes with the same size and timestamp and retains previous versions', async () => {
     const app = fixture();
     await app.run(
@@ -248,8 +268,8 @@ describe('folder backup', () => {
     const before = await app.manifest();
     const missingId = before.files[0]?.parts[0]?.messageId;
     const original = app.transport.hasPart.bind(app.transport);
-    vi.spyOn(app.transport, 'hasPart').mockImplementation((part, abortSignal) =>
-      part.messageId === missingId ? Promise.resolve(false) : original(part, abortSignal),
+    vi.spyOn(app.transport, 'hasPart').mockImplementation((messageId, request) =>
+      messageId === missingId ? Promise.resolve(false) : original(messageId, request),
     );
 
     await expect(app.run(input)).resolves.toEqual({ uploaded: 1, reused: 1, saved: true });

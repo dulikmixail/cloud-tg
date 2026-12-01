@@ -5,7 +5,7 @@ import { useState } from 'react';
 
 import { About } from '@/components/about';
 import type { Section } from '@/components/app-shell';
-import { Shell } from '@/components/app-shell';
+import { sectionTitles, Shell } from '@/components/app-shell';
 import { BrowserReadiness } from '@/components/browser-readiness';
 import { Hero } from '@/components/hero';
 import type { BrowserCapabilities } from '@/infrastructure/browser-capabilities';
@@ -34,7 +34,7 @@ export function Welcome({
             <div>
               <span className="eyebrow">ВАШЕ ЛИЧНОЕ ОБЛАКО</span>
               <h1>
-                {section === 'transfers' ? 'Передачи' : 'Мой диск'}
+                {sectionTitles[section]}
                 <span className="heading-dot">.</span>
               </h1>
               <p>Всё важное — в одном месте.</p>

@@ -33,6 +33,7 @@ function fitsFolderManifest(size: number | undefined): boolean {
 
 function backupDocument(message: Message): BackupDocument | undefined {
   const { media, id, text } = message;
+
   if (media?.type !== 'document' || !messageIdSchema.safeParse(id).success) {
     return undefined;
   }

@@ -7,8 +7,10 @@ import {
   byteSize,
   catalogEntrySchema,
   fileNameSchema,
+  matchesMetadata,
   messageIdSchema,
   partSchema,
+  sameParts,
   sha256Schema,
 } from './manifest';
 
@@ -95,6 +97,25 @@ export type FolderMetadata = z.infer<typeof folderMetadataSchema>;
 export type FolderCatalogEntry = z.infer<typeof folderCatalogEntrySchema>;
 export type FolderFile = z.infer<typeof folderFileSchema>;
 export type FolderManifest = z.infer<typeof folderManifestSchema>;
+
+export function sameFolderContents(previous: FolderManifest, current: FolderManifest): boolean {
+  return (
+    previous.directories.length === current.directories.length &&
+    previous.directories.every((path, index) => path === current.directories[index]) &&
+    previous.files.length === current.files.length &&
+    previous.files.every((file, index) => {
+      const other = current.files[index];
+      return (
+        other?.path === file.path &&
+        other.sha256 === file.sha256 &&
+        other.lastModified === file.lastModified &&
+        other.backup.messageId === file.backup.messageId &&
+        matchesMetadata(other.backup, file.backup) &&
+        sameParts(other.parts, file.parts)
+      );
+    })
+  );
+}
 
 export function parentDirectoryPath(path: string): string {
   return path.slice(0, Math.max(0, path.lastIndexOf('/')));

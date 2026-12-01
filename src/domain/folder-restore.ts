@@ -3,6 +3,7 @@ import type { FolderFile, FolderManifest } from './folder-manifest';
 import { parentDirectoryPath } from './folder-manifest';
 import { hashBlob } from './hashing';
 import type { Manifest } from './manifest';
+import { sameParts } from './manifest';
 import type { BackupTransport, DownloadSink, TransferProgress } from './ports';
 import { restoreBackup } from './restore';
 
@@ -48,7 +49,7 @@ export async function loadFolderFileManifest(
   signal: AbortSignal,
 ): Promise<Manifest> {
   const description = await transport.loadManifest(file.backup, signal);
-  if (JSON.stringify(description.parts) !== JSON.stringify(file.parts)) {
+  if (!sameParts(description.parts, file.parts)) {
     throw new BackupError('INVALID_DATA', 'Части файла не совпадают с манифестом папки.');
   }
   return description;

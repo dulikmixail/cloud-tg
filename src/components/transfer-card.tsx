@@ -5,6 +5,13 @@ import type { TransferProgress } from '@/domain/ports';
 
 import { formatBytes } from './format';
 
+const stages = {
+  hashing: { label: 'Проверяем исходный файл', Icon: ScanLine },
+  uploading: { label: 'Сохраняем в облако', Icon: CloudUpload },
+  committing: { label: 'Сохраняем описание копии', Icon: Check },
+  downloading: { label: 'Восстанавливаем и проверяем', Icon: Download },
+};
+
 interface TransferMeterProps {
   readonly progress: TransferProgress;
   readonly bytesPerSecond: number | undefined;
@@ -21,18 +28,13 @@ function progressPercent(progress: TransferProgress): number {
 }
 
 export function TransferMeter({ progress, bytesPerSecond }: TransferMeterProps): JSX.Element {
-  const labels: Record<TransferProgress['stage'], string> = {
-    hashing: 'Проверяем исходный файл',
-    uploading: 'Сохраняем в облако',
-    committing: 'Сохраняем описание копии',
-    downloading: 'Восстанавливаем и проверяем',
-  };
+  const { label } = stages[progress.stage];
   return (
     <>
-      <progress max={100} value={progressPercent(progress)} aria-label={labels[progress.stage]} />
+      <progress max={100} value={progressPercent(progress)} aria-label={label} />
       <div className="transfer-meta">
         <span>
-          {labels[progress.stage]} · часть {progress.part} из {progress.partCount}
+          {label} · часть {progress.part} из {progress.partCount}
         </span>
         <span>
           {(progress.stage === 'uploading' || progress.stage === 'downloading') && (
@@ -58,14 +60,7 @@ export function TransferCard({
   bytesPerSecond,
   onPause,
 }: TransferCardProps): JSX.Element {
-  const Icon =
-    progress.stage === 'downloading'
-      ? Download
-      : progress.stage === 'hashing'
-        ? ScanLine
-        : progress.stage === 'committing'
-          ? Check
-          : CloudUpload;
+  const { Icon } = stages[progress.stage];
   return (
     <section className="transfer-card" aria-label="Текущая передача">
       <div className="transfer-icon">
