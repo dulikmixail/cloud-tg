@@ -10,6 +10,7 @@ import type { LoadedFilePreview, PreviewFile } from '@/infrastructure/file-previ
 import { loadFilePreview, loadFileThumbnail, previewEntry } from '@/infrastructure/file-preview';
 
 import { formatBytes } from './format';
+import { useModalDialog } from './use-modal-dialog';
 
 type PreviewKind = LoadedFilePreview['kind'];
 export type ThumbnailLoader = (file: PreviewFile, signal: AbortSignal) => Promise<Blob | undefined>;
@@ -255,38 +256,19 @@ export function FilePreviewDialog({
   readonly onClose: () => void;
   readonly onDownload: () => void;
 }): JSX.Element {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return (): void => {
-      element?.close();
-    };
-  }, []);
-
-  function close(): void {
-    dialog.current?.close();
-    onClose();
-  }
+  const dialog = useModalDialog(onClose);
 
   return (
-    <dialog
-      ref={dialog}
-      className="file-preview-dialog"
-      aria-label={file.name}
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
-    >
+    <dialog {...dialog} className="file-preview-dialog" aria-label={file.name}>
       <FilePreview
         file={file}
         transport={transport}
         busy={busy}
         backLabel="К списку"
-        onBack={close}
+        onBack={onClose}
         onDownload={() => {
-          close();
+          dialog.ref.current?.close();
+          onClose();
           onDownload();
         }}
       />

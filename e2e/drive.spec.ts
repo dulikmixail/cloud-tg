@@ -90,7 +90,9 @@ test('opens without an account and supports keyboard-friendly authentication', a
   });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Мой диск.' })).toBeVisible();
-  await page.getByRole('button', { name: 'Подключить Telegram' }).last().click();
+  const connect = page.getByRole('button', { name: 'Подключить Telegram' }).last();
+  await connect.focus();
+  await connect.press('Enter');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('API ID', { exact: true }).fill('12345');
@@ -99,6 +101,7 @@ test('opens without an account and supports keyboard-friendly authentication', a
   await expect(dialog.getByRole('alert')).toContainText('32 шестнадцатеричных');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
+  await expect(connect).toBeFocused();
   expect(errors).toEqual([]);
 });
 
@@ -199,18 +202,22 @@ test('keeps folder progress height stable, pauses a worker and reuses the copy',
     };
 
     const NativeWorker = window.Worker;
-    let holdFirstHash = true;
+    let holdNextHash = true;
     window.Worker = class extends NativeWorker {
       public override postMessage(message: unknown): void {
-        // Keep the initial check pending until the test clicks pause.
-        if (holdFirstHash) {
-          holdFirstHash = false;
+        if (holdNextHash) {
+          holdNextHash = false;
           return;
         }
         super.postMessage(message);
       }
     };
-    window.showDirectoryPicker = async (): Promise<FileSystemDirectoryHandle> => {
+    let firstRestore = true;
+    window.showDirectoryPicker = async ({ mode }): Promise<FileSystemDirectoryHandle> => {
+      if (mode === 'readwrite' && firstRestore) {
+        firstRestore = false;
+        holdNextHash = true;
+      }
       const root = await navigator.storage.getDirectory();
       return root.getDirectoryHandle('backup-source');
     };
@@ -274,6 +281,17 @@ test('keeps folder progress height stable, pauses a worker and reuses the copy',
   await expect(page.getByRole('status')).toContainText(
     'Копия папки актуальна. Загружено файлов: 0.',
   );
+
+  const restore = page.getByRole('button', { name: /^Восстановить папку backup-source/u });
+  const [verification] = await Promise.all([page.waitForEvent('worker'), restore.click()]);
+  await Promise.all([
+    verification.waitForEvent('close'),
+    page.getByRole('button', { name: 'Приостановить восстановление папки' }).click(),
+  ]);
+  await expect(page.getByText('Восстановление остановлено', { exact: true })).toBeVisible();
+  await Promise.all([page.waitForEvent('worker'), restore.click()]);
+  await expect(page.getByText('Восстановление завершено', { exact: true })).toBeVisible();
+  await expect(page.getByText('Записано 0 · Уже на диске 1', { exact: false })).toBeVisible();
 });
 
 test('confirms deletion, removes only the selected backup and updates totals', async ({
@@ -288,13 +306,15 @@ test('confirms deletion, removes only the selected backup and updates totals', a
   await expect(page.getByRole('table')).toBeVisible();
   const rows = page.getByRole('row');
   await expect(rows).toHaveCount(4);
-  await page.getByRole('button', { name: 'Удалить Начните здесь.md' }).click();
+  const remove = page.getByRole('button', { name: 'Удалить Начните здесь.md' });
+  await remove.click();
   const dialog = page.getByRole('dialog', { name: 'Удалить копию?' });
   await expect(dialog).toContainText('Начните здесь.md');
   await dialog.screenshot({ path: testInfo.outputPath('delete-dialog.png') });
   await dialog.getByRole('button', { name: 'Отмена' }).click();
   await expect(rows).toHaveCount(4);
-  await page.getByRole('button', { name: 'Удалить Начните здесь.md' }).click();
+  await expect(remove).toBeFocused();
+  await remove.click();
   await dialog.getByRole('button', { name: 'Удалить копию' }).click();
   await expect(rows).toHaveCount(3);
   await expect(page.getByRole('status')).toContainText('Копия «Начните здесь.md» удалена');

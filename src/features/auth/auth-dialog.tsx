@@ -10,19 +10,17 @@ import {
   X,
 } from 'lucide-react';
 import type { JSX, SubmitEvent } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 
+import { useModalDialog } from '@/components/use-modal-dialog';
 import { credentialsSchema } from '@/infrastructure/credentials';
 
 import type { SessionController } from './use-session';
 
 export function AuthDialog({ auth }: { readonly auth: SessionController }): JSX.Element {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog(auth.closeAuth);
   const [validation, setValidation] = useState<string | undefined>(undefined);
   const { step, busy, error } = auth.state;
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
 
   const titles = {
     api: 'Подключим ваш Telegram',
@@ -72,14 +70,10 @@ export function AuthDialog({ auth }: { readonly auth: SessionController }): JSX.
 
   return (
     <dialog
-      ref={dialog}
+      {...dialog}
       className="auth-dialog"
       aria-labelledby="auth-title"
       aria-describedby="auth-description"
-      onCancel={(event) => {
-        event.preventDefault();
-        auth.closeAuth();
-      }}
     >
       <button
         type="button"

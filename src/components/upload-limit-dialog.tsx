@@ -2,9 +2,9 @@
 
 import { CircleAlert } from 'lucide-react';
 import type { JSX } from 'react';
-import { useEffect, useRef } from 'react';
 
 import { formatBytes } from './format';
+import { useModalDialog } from './use-modal-dialog';
 
 export function UploadLimitDialog({
   files,
@@ -15,20 +15,13 @@ export function UploadLimitDialog({
   readonly onCancel: () => void;
   readonly onContinue: () => void;
 }): JSX.Element {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
+  const dialog = useModalDialog(onCancel);
   return (
     <dialog
-      ref={dialog}
+      {...dialog}
       className="auth-dialog delete-dialog"
       aria-labelledby="upload-limit-title"
       aria-describedby="upload-limit-description"
-      onCancel={(event) => {
-        event.preventDefault();
-        onCancel();
-      }}
     >
       <span className="auth-icon">
         <CircleAlert size={27} aria-hidden="true" />

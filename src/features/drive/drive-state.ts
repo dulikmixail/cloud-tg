@@ -1,10 +1,10 @@
 import type { AppSession } from '@/application/session';
 import type { StorageDeletionPlan } from '@/application/storage-deletion';
-import type { FolderBackupProgress, FolderTarget } from '@/domain/folder-backup';
+import type { FolderTarget } from '@/domain/folder-backup';
 import type { FolderCatalogEntry } from '@/domain/folder-manifest';
-import type { FolderRestoreProgress, FolderRestoreSummary } from '@/domain/folder-restore';
+import type { FolderRestoreSummary } from '@/domain/folder-restore';
 import type { CatalogEntry } from '@/domain/manifest';
-import type { Checkpoint, CheckpointInspection, TransferProgress } from '@/domain/ports';
+import type { Checkpoint, CheckpointInspection } from '@/domain/ports';
 
 export const NEW_FOLDER = 'new';
 
@@ -35,15 +35,11 @@ export interface DriveState {
   readonly checkpointWarning: string | undefined;
   readonly loading: boolean;
   readonly transferring: boolean;
-  readonly progress: TransferProgress | undefined;
-  readonly folderProgress: FolderBackupProgress | undefined;
   readonly folderSelection: FolderSelection | undefined;
   readonly folderCatalog: FolderCatalog;
-  readonly folderRestoreProgress: FolderRestoreProgress | 'loading' | undefined;
   readonly folderRestoreReport: FolderRestoreReport | undefined;
   readonly deletionPlan: StorageDeletionPlan | undefined;
   readonly deletionProgress: string | undefined;
-  readonly bytesPerSecond: number | undefined;
   readonly error: string | undefined;
   readonly notice: string | undefined;
 }
@@ -56,15 +52,11 @@ export const initialDriveState: DriveState = {
   checkpointWarning: undefined,
   loading: true,
   transferring: false,
-  progress: undefined,
-  folderProgress: undefined,
   folderSelection: undefined,
   folderCatalog: { entries: [], loading: true, error: undefined },
-  folderRestoreProgress: undefined,
   folderRestoreReport: undefined,
   deletionPlan: undefined,
   deletionProgress: undefined,
-  bytesPerSecond: undefined,
   error: undefined,
   notice: undefined,
 };

@@ -2,9 +2,11 @@
 
 import { Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 
 import type { StorageDeletionPlan } from '@/application/storage-deletion';
+
+import { useModalDialog } from './use-modal-dialog';
 
 const CLEAR_PHRASE = 'ОЧИСТИТЬ ДИСК';
 
@@ -19,27 +21,20 @@ export function StorageDeleteDialog({
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }): JSX.Element {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog(onCancel);
   const [acknowledged, setAcknowledged] = useState(false);
   const [finalStep, setFinalStep] = useState(false);
   const [phrase, setPhrase] = useState('');
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
 
   const clearDrive = plan.scope.kind === 'drive';
   const canConfirm = !clearDrive || (acknowledged && finalStep && phrase === CLEAR_PHRASE);
   const { counts } = plan;
   return (
     <dialog
-      ref={dialog}
+      {...dialog}
       className="auth-dialog delete-dialog"
       aria-labelledby="storage-delete-title"
       aria-describedby="storage-delete-description"
-      onCancel={(event) => {
-        event.preventDefault();
-        onCancel();
-      }}
     >
       <span className="auth-icon delete-icon">
         <Trash2 size={27} aria-hidden="true" />

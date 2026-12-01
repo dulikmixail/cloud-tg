@@ -1,6 +1,7 @@
 import { assertNotAborted, BackupError } from './errors';
 import type { FolderFile, FolderManifest } from './folder-manifest';
 import { parentDirectoryPath } from './folder-manifest';
+import type { BlobHasher } from './hashing';
 import { hashBlob } from './hashing';
 import type { Manifest } from './manifest';
 import { sameParts } from './manifest';
@@ -39,6 +40,7 @@ type FolderRestoreResult = FolderRestoreSummary &
 
 interface FolderRestoreOptions {
   readonly signal: AbortSignal;
+  readonly hash?: BlobHasher;
   readonly onProgress: (progress: FolderRestoreProgress) => void;
   readonly onTransferProgress: (progress: TransferProgress) => void;
 }
@@ -55,18 +57,50 @@ export async function loadFolderFileManifest(
   return description;
 }
 
+async function restoreFileAtPath(
+  file: FolderFile,
+  transport: BackupTransport,
+  destination: FolderDestination,
+  { signal, hash = hashBlob, onTransferProgress }: FolderRestoreOptions,
+): Promise<'restored' | 'unchanged'> {
+  const { path, backup } = file;
+  const existing = await destination.readFile(path);
+  assertNotAborted(signal);
+  if (existing === 'directory') {
+    throw new BackupError('CONFLICT', 'На месте файла уже есть папка.');
+  }
+  if (existing) {
+    if (existing.size !== backup.size || (await hash(existing, signal)) !== file.sha256) {
+      throw new BackupError('CONFLICT', 'На диске есть файл с другим содержимым.');
+    }
+    return 'unchanged';
+  }
+
+  const manifest = await loadFolderFileManifest(file, transport, signal);
+  assertNotAborted(signal);
+  const sink = await destination.openFile(path, signal);
+  await restoreBackup(manifest, transport, sink, {
+    signal,
+    expectedSha256: file.sha256,
+    onProgress(progress) {
+      onTransferProgress({ ...progress, name: path });
+    },
+  });
+  return 'restored';
+}
+
 export async function restoreFolder(
   manifest: FolderManifest,
   transport: BackupTransport,
   destination: FolderDestination,
-  { signal, onProgress, onTransferProgress }: FolderRestoreOptions,
+  options: FolderRestoreOptions,
 ): Promise<FolderRestoreResult> {
   if (manifest.status !== 'complete') {
     throw new BackupError('INVALID_DATA', 'Этот бэкап папки ещё не завершён.');
   }
 
-  let restored = 0;
-  let unchanged = 0;
+  const { signal, onProgress } = options;
+  const counts = { restored: 0, unchanged: 0 };
   const issues: RestoreIssue[] = [];
   const blocked = new Set<string>();
   try {
@@ -89,7 +123,7 @@ export async function restoreFolder(
 
     for (const [index, file] of manifest.files.entries()) {
       assertNotAborted(signal);
-      const { path, backup } = file;
+      const { path } = file;
       onProgress({ stage: 'files', path, completed: index, total: manifest.files.length });
       if (blocked.has(parentDirectoryPath(path))) {
         issues.push({
@@ -101,29 +135,8 @@ export async function restoreFolder(
       }
 
       try {
-        const existing = await destination.readFile(path);
-        if (existing === 'directory') {
-          throw new BackupError('CONFLICT', 'На месте файла уже есть папка.');
-        }
-        if (existing) {
-          if (existing.size !== backup.size || (await hashBlob(existing, signal)) !== file.sha256) {
-            throw new BackupError('CONFLICT', 'На диске есть файл с другим содержимым.');
-          }
-          unchanged += 1;
-          continue;
-        }
-
-        const description = await loadFolderFileManifest(file, transport, signal);
-        assertNotAborted(signal);
-        const sink = await destination.openFile(path, signal);
-        await restoreBackup(description, transport, sink, {
-          signal,
-          expectedSha256: file.sha256,
-          onProgress(progress) {
-            onTransferProgress({ ...progress, name: path });
-          },
-        });
-        restored += 1;
+        const outcome = await restoreFileAtPath(file, transport, destination, options);
+        counts[outcome] += 1;
       } catch (error) {
         assertNotAborted(signal);
         if (!(error instanceof BackupError)) {
@@ -139,8 +152,8 @@ export async function restoreFolder(
       }
     }
     assertNotAborted(signal);
-    return { restored, unchanged, issues, status: 'finished' };
+    return { ...counts, issues, status: 'finished' };
   } catch (error) {
-    return { restored, unchanged, issues, status: 'stopped', error };
+    return { ...counts, issues, status: 'stopped', error };
   }
 }

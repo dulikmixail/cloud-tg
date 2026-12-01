@@ -5,32 +5,36 @@ import { hashBlob } from '@/domain/hashing';
 
 import type { BlobHashRequest, BlobHashResponse } from './blob-hash.worker';
 
-// Avoid starting a worker for each small file in a folder.
+// Small files and parts cost less to hash inline than to send to a worker.
 const MAX_INLINE_HASH_SIZE = 4 * MEBIBYTE;
 
-function workerError(): BackupError {
-  return new BackupError(
-    'BROWSER',
-    'Не удалось запустить фоновую проверку файла. Обновите страницу и повторите копирование.',
-  );
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
 }
 
-export const hashFolderData: BlobHasher = async (blob, signal, onProgress) => {
+export const hashBlobInBrowser: BlobHasher = async (blob, signal, onProgress) => {
   assertNotAborted(signal);
   if (blob.size <= MAX_INLINE_HASH_SIZE) {
     return hashBlob(blob, signal, onProgress);
   }
 
+  // Browsers that block workers can still hash in a stream and process pause clicks.
+  const hashInline = (): Promise<string> => hashBlob(blob, signal, onProgress, yieldToBrowser);
   let worker: Worker;
   try {
     worker = new Worker(new URL('./blob-hash.worker.ts', import.meta.url));
   } catch {
-    throw workerError();
+    return hashInline();
   }
 
   return new Promise<string>((resolve, reject) => {
     function cleanup(): void {
       signal.removeEventListener('abort', abort);
+      worker.onmessage = null;
+      worker.onmessageerror = null;
+      worker.onerror = null;
       worker.terminate();
     }
 
@@ -43,13 +47,17 @@ export const hashFolderData: BlobHasher = async (blob, signal, onProgress) => {
       fail(new BackupError('ABORTED', 'Операция приостановлена.'));
     }
 
-    function onWorkerError(): void {
-      fail(workerError());
+    function retryInline(): void {
+      cleanup();
+      resolve(hashInline());
     }
 
     signal.addEventListener('abort', abort, { once: true });
-    worker.onerror = onWorkerError;
-    worker.onmessageerror = onWorkerError;
+    worker.onerror = (event): void => {
+      event.preventDefault();
+      retryInline();
+    };
+    worker.onmessageerror = retryInline;
     worker.onmessage = ({ data }: MessageEvent<BlobHashResponse>): void => {
       switch (data.type) {
         case 'progress':
@@ -68,8 +76,8 @@ export const hashFolderData: BlobHasher = async (blob, signal, onProgress) => {
     try {
       const request: BlobHashRequest = { blob, reportProgress: onProgress !== undefined };
       worker.postMessage(request);
-    } catch (error) {
-      fail(error instanceof Error ? error : workerError());
+    } catch {
+      retryInline();
     }
   });
 };

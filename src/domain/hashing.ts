@@ -7,24 +7,33 @@ export function hashText(text: string): string {
   return bytesToHex(sha256(new TextEncoder().encode(text)));
 }
 
+type HashProgress = (completedBytes: number) => void;
+export type BlobHasher = (
+  blob: Blob,
+  signal: AbortSignal,
+  onProgress?: HashProgress,
+) => Promise<string>;
+
 export async function hashBlob(
   blob: Blob,
   signal: AbortSignal,
-  onProgress?: (completedBytes: number) => void,
+  onProgress?: HashProgress,
+  yieldControl?: () => Promise<void>,
 ): Promise<string> {
   assertNotAborted(signal);
   const hash = sha256.create();
   let completedBytes = 0;
   let lastReport = performance.now();
   const sink = new WritableStream<Uint8Array>({
-    write(bytes): void {
+    write(bytes): void | Promise<void> {
       hash.update(bytes);
-      if (onProgress) {
+      if (onProgress || yieldControl) {
         completedBytes += bytes.byteLength;
         const now = performance.now();
         if (now - lastReport >= 100 || completedBytes === blob.size) {
           lastReport = now;
-          onProgress(completedBytes);
+          onProgress?.(completedBytes);
+          return yieldControl?.();
         }
       }
     },
@@ -36,8 +45,6 @@ export async function hashBlob(
   }
   return bytesToHex(hash.digest());
 }
-
-export type BlobHasher = typeof hashBlob;
 
 // Quick identity selects a checkpoint; every completed part is fully rehashed before reuse.
 export async function fingerprintFile(file: File, signal: AbortSignal): Promise<string> {
