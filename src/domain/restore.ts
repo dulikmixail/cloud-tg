@@ -65,7 +65,11 @@ export async function restoreBackup(
     }
     await sink.close();
   } catch (error) {
-    await sink.abort();
+    try {
+      await sink.abort();
+    } catch {
+      // The disk can disconnect during cleanup. Preserve the original restore error.
+    }
     throw error;
   }
 }

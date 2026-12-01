@@ -211,6 +211,34 @@ describe('restoring a folder to disk', () => {
     expect(await (await (await root.getFileHandle('valid.txt')).getFile()).text()).toBe('usable');
   });
 
+  it('pauses while waiting for an existing file to provide bytes for hashing', async () => {
+    const { manifest, transport } = await copy([['a.txt', 'data']]);
+    const target = destination(new DiskDirectory());
+    const existing = new File(['data'], 'a.txt');
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>(
+      {
+        pull(): void {
+          controller.abort();
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    );
+    vi.spyOn(existing, 'stream').mockReturnValue(stream);
+    vi.spyOn(target, 'readFile').mockResolvedValue(existing);
+
+    await expect(
+      restoreFolder(manifest, transport, target, {
+        ...restoreOptions(),
+        signal: controller.signal,
+      }),
+    ).resolves.toMatchObject({ status: 'stopped', error: { code: 'ABORTED' }, unchanged: 0 });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  });
+
   it('removes its unfinished file on pause and resumes by checking the disk', async () => {
     const { manifest, transport } = await copy([
       ['a.txt', 'finished'],

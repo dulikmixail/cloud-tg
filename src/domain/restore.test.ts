@@ -33,6 +33,21 @@ describe('restore integrity', () => {
     },
   );
 
+  it('reports the missing part even when aborting the destination fails', async () => {
+    const sink = new RecordingSink();
+    const abort = vi.spyOn(sink, 'abort').mockRejectedValue(new Error('Disk disconnected'));
+    const part = { index: 0, messageId: 1, size: 1, sha256: '0'.repeat(64) };
+
+    await expect(
+      restoreBackup({ name: 'backup.txt', size: 1, parts: [part] }, new DemoTransport(), sink, {
+        signal: signal(),
+        onProgress: noProgress,
+      }),
+    ).rejects.toMatchObject({ code: 'MISSING_PART' });
+    expect(abort).toHaveBeenCalledOnce();
+    expect(sink.closed).toBe(false);
+  });
+
   it('aborts an incomplete destination on cancellation', async () => {
     const transport = new DemoTransport();
     const entry = await uploadBackup(

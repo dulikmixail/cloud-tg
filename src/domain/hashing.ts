@@ -14,35 +14,27 @@ export async function hashBlob(
 ): Promise<string> {
   assertNotAborted(signal);
   const hash = sha256.create();
-  const reader = blob.stream().getReader();
   let completedBytes = 0;
   let lastReport = performance.now();
-  try {
-    for (;;) {
-      assertNotAborted(signal);
-      const result = await reader.read();
-      if (result.done) {
-        break;
-      }
-      hash.update(result.value);
+  const sink = new WritableStream<Uint8Array>({
+    write(bytes): void {
+      hash.update(bytes);
       if (onProgress) {
-        completedBytes += result.value.byteLength;
+        completedBytes += bytes.byteLength;
         const now = performance.now();
         if (now - lastReport >= 100 || completedBytes === blob.size) {
           lastReport = now;
           onProgress(completedBytes);
         }
       }
-    }
-    assertNotAborted(signal);
-    return bytesToHex(hash.digest());
+    },
+  });
+  try {
+    await blob.stream().pipeTo(sink, { signal });
   } finally {
-    try {
-      await reader.cancel();
-    } finally {
-      reader.releaseLock();
-    }
+    assertNotAborted(signal);
   }
+  return bytesToHex(hash.digest());
 }
 
 export type BlobHasher = typeof hashBlob;
