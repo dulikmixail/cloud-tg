@@ -1,5 +1,5 @@
 import type { User } from '@mtcute/web';
-import { TelegramClient, tl } from '@mtcute/web';
+import { networkMiddlewares, TelegramClient, tl } from '@mtcute/web';
 import { deleteDB } from 'idb';
 
 import type { AppSession } from '@/application/session';
@@ -226,6 +226,12 @@ export async function openTelegramGateway(credentials: Credentials): Promise<Tel
       storage: SESSION_DATABASE,
       logLevel: 0,
       updates: false,
+      network: {
+        middlewares: networkMiddlewares.basic({
+          floodWaiter: { maxWait: 0, maxRetries: 3 },
+          internalErrors: { maxRetries: 3 },
+        }),
+      },
       initConnectionOptions: {
         deviceModel: 'Cloud TG Web',
         appVersion: '0.1.0',
@@ -233,10 +239,8 @@ export async function openTelegramGateway(credentials: Credentials): Promise<Tel
         systemLangCode: 'ru',
       },
     });
-    return new TelegramGateway(
-      client.withParams({ floodSleepThreshold: 0, maxRetryCount: 3 }),
-      release,
-    );
+    // Keep the original client so destroy() has access to the SDK's private fields.
+    return new TelegramGateway(client, release);
   } catch (error) {
     await release();
     throw error;

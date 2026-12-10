@@ -31,6 +31,7 @@ vi.mock('@mtcute/web', () => ({
     return mocks.client;
   }),
   InputMedia: { document: vi.fn() },
+  networkMiddlewares: { basic: vi.fn(() => []) },
   tl: { RpcError: { is: mocks.isRpcError } },
 }));
 
@@ -173,6 +174,18 @@ describe('Telegram QR sign-in', () => {
 });
 
 describe('Telegram session shutdown', () => {
+  it('does not close the client through the RPC parameter proxy', async () => {
+    const proxyDestroy = vi.fn().mockRejectedValue(new TypeError('Invalid private field receiver'));
+    mocks.client.withParams.mockReturnValue({ ...mocks.client, destroy: proxyDestroy });
+    const gateway = await openTelegramGateway(credentials);
+
+    await gateway.close();
+
+    expect(mocks.client.destroy).toHaveBeenCalledTimes(1);
+    expect(proxyDestroy).not.toHaveBeenCalled();
+    expect(lockHeld).toBe(false);
+  });
+
   it('makes concurrent close callers wait for the same client shutdown', async () => {
     const destruction = deferred();
     mocks.client.destroy.mockReturnValue(destruction.promise);
