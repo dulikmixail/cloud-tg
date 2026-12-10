@@ -6,15 +6,22 @@ import { errorMessage } from '@/application/error-message';
 import type { AppSession } from '@/application/session';
 import { assertNotAborted, isAbort } from '@/domain/errors';
 import type { Credentials } from '@/infrastructure/credentials';
-import { loadCredentials, saveCredentials } from '@/infrastructure/credentials';
+import {
+  loadConfiguredCredentials,
+  loadCredentials,
+  saveCredentials,
+} from '@/infrastructure/credentials';
 import type { TelegramGateway, TelegramProfile } from '@/infrastructure/telegram/session';
 
-export type AuthStep = 'api' | 'phone' | 'code' | 'password';
+type AuthMethod = 'qr' | 'phone';
+type AuthStep = 'api' | AuthMethod | 'code' | 'password';
+type QrCode = { readonly url: string } | 'scanned' | undefined;
 
 interface SessionState {
   readonly session: AppSession | undefined;
   readonly authOpen: boolean;
   readonly step: AuthStep;
+  readonly qrCode: QrCode;
   readonly busy: boolean;
   readonly error: string | undefined;
 }
@@ -24,6 +31,8 @@ export interface SessionController {
   readonly openAuth: () => void;
   readonly closeAuth: () => void;
   readonly connect: (credentials: Credentials) => void;
+  readonly switchAuthMethod: (method: AuthMethod) => void;
+  readonly editCredentials: () => void;
   readonly sendCode: (phone: string) => void;
   readonly signIn: (code: string) => void;
   readonly checkPassword: (password: string) => void;
@@ -62,6 +71,7 @@ export function useSession(): SessionController {
     session: undefined,
     authOpen: false,
     step: 'api',
+    qrCode: undefined,
     busy: true,
     error: undefined,
   });
@@ -71,7 +81,8 @@ export function useSession(): SessionController {
     undefined,
   );
   const controller = useRef(new AbortController());
-  const operation = useRef(false);
+  const operation = useRef<Promise<void> | undefined>(undefined);
+  const gatewayClosing = useRef<Promise<void> | undefined>(undefined);
   // Reuse the same bootstrap promise across Strict Mode's effect replay.
   const bootstrap = useRef<Promise<RestoredSession | undefined> | undefined>(undefined);
 
@@ -124,23 +135,120 @@ export function useSession(): SessionController {
       ...current,
       session,
       authOpen: false,
+      qrCode: undefined,
       error: undefined,
     }));
   }
 
-  function run(task: () => Promise<void>): void {
-    if (operation.current || state.busy) {
-      return;
-    }
-    operation.current = true;
+  function startOperation(task: () => Promise<void>, signal?: AbortSignal): void {
     setState((current) => ({ ...current, busy: true, error: undefined }));
-    task()
-      .catch(report)
-      .finally(() => {
-        operation.current = false;
-        setState((current) => ({ ...current, busy: false }));
+    const pending = task()
+      .catch((error: unknown) => {
+        if (!signal?.aborted) {
+          report(error);
+        }
       })
-      .catch(report);
+      .finally(() => {
+        if (operation.current === pending) {
+          operation.current = undefined;
+          setState((current) => ({ ...current, busy: false }));
+        }
+      });
+    operation.current = pending;
+  }
+
+  function run(task: () => Promise<void>, signal?: AbortSignal): void {
+    if (!operation.current && !state.busy) {
+      startOperation(task, signal);
+    }
+  }
+
+  function cancelAuthAttempt(): void {
+    controller.current.abort();
+    phoneInfo.current = undefined;
+    if (gateway.current) {
+      gatewayClosing.current = gateway.current.close().catch(report);
+      gateway.current = undefined;
+    }
+  }
+
+  async function signInWithQr(opened: TelegramGateway, signal: AbortSignal): Promise<void> {
+    let expiration: ReturnType<typeof setTimeout> | undefined;
+    function publish(qrCode: QrCode): void {
+      if (!signal.aborted) {
+        setState((current) => ({ ...current, qrCode }));
+      }
+    }
+
+    try {
+      const result = await opened.signInQr(
+        (url, expires) => {
+          if (signal.aborted) {
+            return;
+          }
+          clearTimeout(expiration);
+          const remaining = expires.getTime() - Date.now();
+          if (remaining > 0) {
+            publish({ url });
+            expiration = setTimeout(() => {
+              publish(undefined);
+            }, remaining);
+          } else {
+            publish(undefined);
+          }
+        },
+        () => {
+          clearTimeout(expiration);
+          publish('scanned');
+        },
+        signal,
+      );
+      assertNotAborted(signal);
+      if (result.type === 'ready') {
+        ready(result.profile);
+      } else {
+        setState((current) => ({ ...current, step: 'password' }));
+      }
+    } finally {
+      clearTimeout(expiration);
+      publish(undefined);
+    }
+  }
+
+  function startAuth(input: Credentials, method: AuthMethod): void {
+    const previous = operation.current;
+    cancelAuthAttempt();
+    const closing = gatewayClosing.current;
+    controller.current = new AbortController();
+    const { signal } = controller.current;
+    credentials.current = input;
+    setState((current) => ({ ...current, authOpen: true, step: method, qrCode: undefined }));
+    startOperation(async (): Promise<void> => {
+      // An aborted QR attempt must release the IndexedDB session lock before the next method opens.
+      await previous;
+      await closing;
+      assertNotAborted(signal);
+      const { openTelegramGateway } = await import('@/infrastructure/telegram/session');
+      assertNotAborted(signal);
+      const opened = await openTelegramGateway(input).catch((error: unknown) => {
+        if (method === 'phone' && !signal.aborted) {
+          setState((current) => ({ ...current, step: 'qr' }));
+        }
+        throw error;
+      });
+      if (signal.aborted) {
+        await opened.close();
+        return;
+      }
+      gateway.current = opened;
+      const user = await opened.getProfile(AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+      assertNotAborted(signal);
+      if (user) {
+        ready(user);
+      } else if (method === 'qr') {
+        await signInWithQr(opened, signal);
+      }
+    }, signal);
   }
 
   return {
@@ -149,56 +257,56 @@ export function useSession(): SessionController {
       if (operation.current || state.busy || state.session?.mode === 'telegram') {
         return;
       }
-      setState((current) => ({ ...current, authOpen: true, error: undefined }));
+      const input = loadCredentials() ?? loadConfiguredCredentials();
+      if (input) {
+        startAuth(input, 'qr');
+      } else {
+        setState((current) => ({ ...current, authOpen: true, step: 'api', error: undefined }));
+      }
     },
     closeAuth(): void {
-      controller.current.abort();
-      phoneInfo.current = undefined;
       if (state.session?.mode !== 'telegram') {
-        gateway.current?.close().catch(report);
-        gateway.current = undefined;
+        cancelAuthAttempt();
       }
-      setState((current) => ({ ...current, authOpen: false, step: 'api', error: undefined }));
+      setState((current) => ({
+        ...current,
+        authOpen: false,
+        step: 'api',
+        qrCode: undefined,
+        error: undefined,
+      }));
     },
     connect(input): void {
-      run(async (): Promise<void> => {
-        controller.current = new AbortController();
-        const signal = controller.current.signal;
-        await gateway.current?.close();
-        gateway.current = undefined;
-        const { openTelegramGateway } = await import('@/infrastructure/telegram/session');
-        assertNotAborted(signal);
-        const opened = await openTelegramGateway(input);
-        if (signal.aborted) {
-          await opened.close();
-          return;
-        }
-        gateway.current = opened;
-        credentials.current = input;
-        const user = await opened.getProfile(signal);
-        assertNotAborted(signal);
-        if (user) {
-          ready(user);
-        } else {
-          setState((current) => ({ ...current, step: 'phone' }));
-        }
-      });
+      if (!operation.current && !state.busy) {
+        startAuth(input, 'qr');
+      }
+    },
+    switchAuthMethod(method): void {
+      if (credentials.current) {
+        startAuth(credentials.current, method);
+      }
+    },
+    editCredentials(): void {
+      cancelAuthAttempt();
+      setState((current) => ({ ...current, step: 'api', qrCode: undefined, error: undefined }));
     },
     sendCode(phone): void {
+      const { signal } = controller.current;
       run(async (): Promise<void> => {
         if (!gateway.current) {
           return;
         }
-        const result = await gateway.current.sendCode(phone, controller.current.signal);
+        const result = await gateway.current.sendCode(phone, signal);
         if (result.type === 'ready') {
           ready(result.profile);
         } else {
           phoneInfo.current = { phone, hash: result.hash };
           setState((current) => ({ ...current, step: 'code' }));
         }
-      });
+      }, signal);
     },
     signIn(code): void {
+      const { signal } = controller.current;
       run(async (): Promise<void> => {
         if (!gateway.current || !phoneInfo.current) {
           return;
@@ -207,22 +315,23 @@ export function useSession(): SessionController {
           phoneInfo.current.phone,
           phoneInfo.current.hash,
           code,
-          controller.current.signal,
+          signal,
         );
         if (result.type === 'ready') {
           ready(result.profile);
         } else {
           setState((current) => ({ ...current, step: 'password' }));
         }
-      });
+      }, signal);
     },
     checkPassword(password): void {
+      const { signal } = controller.current;
       run(async (): Promise<void> => {
         if (!gateway.current) {
           return;
         }
-        ready(await gateway.current.checkPassword(password, controller.current.signal));
-      });
+        ready(await gateway.current.checkPassword(password, signal));
+      }, signal);
     },
     demo(): void {
       run(async (): Promise<void> => {

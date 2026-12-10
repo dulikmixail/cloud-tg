@@ -37,7 +37,7 @@ async function requestSignInStep<T>(signal: AbortSignal, send: () => Promise<T>)
   }
 }
 
-async function lockSession(): Promise<() => void> {
+async function lockSession(): Promise<() => Promise<void>> {
   if (!('locks' in navigator)) {
     throw new BackupError(
       'BROWSER',
@@ -45,22 +45,25 @@ async function lockSession(): Promise<() => void> {
     );
   }
   return new Promise((resolve, reject) => {
-    navigator.locks
-      .request('cloud-tg-telegram-session', { ifAvailable: true }, async (lock) => {
+    const request: Promise<void> = navigator.locks.request(
+      'cloud-tg-telegram-session',
+      { ifAvailable: true },
+      (lock) => {
         if (!lock) {
-          reject(
-            new BackupError(
-              'CONFLICT',
-              'Cloud TG уже подключён в другой вкладке. Закройте её и повторите.',
-            ),
+          throw new BackupError(
+            'CONFLICT',
+            'Cloud TG уже подключён в другой вкладке. Закройте её и повторите.',
           );
-          return;
         }
-        await new Promise<void>((release) => {
-          resolve(release);
+        return new Promise<void>((release) => {
+          resolve(() => {
+            release();
+            return request;
+          });
         });
-      })
-      .catch(reject);
+      },
+    );
+    request.catch(reject);
   });
 }
 
@@ -70,7 +73,7 @@ export class TelegramGateway {
 
   public constructor(
     private readonly client: TelegramClient,
-    private readonly releaseLock: () => void,
+    private readonly releaseLock: () => Promise<void>,
   ) {}
 
   public async getProfile(
@@ -102,10 +105,31 @@ export class TelegramGateway {
     code: string,
     signal: AbortSignal,
   ): Promise<SignInResult> {
+    return this.requestSignIn(signal, () =>
+      this.client.signIn({ phone, phoneCodeHash: hash, phoneCode: code, abortSignal: signal }),
+    );
+  }
+
+  public async signInQr(
+    onUrlUpdated: (url: string, expires: Date) => void,
+    onQrScanned: () => void,
+    signal: AbortSignal,
+  ): Promise<SignInResult> {
+    return this.requestSignIn(signal, () =>
+      this.client.signInQr({
+        onUrlUpdated,
+        onQrScanned,
+        abortSignal: signal,
+      }),
+    );
+  }
+
+  private async requestSignIn(
+    signal: AbortSignal,
+    send: () => Promise<User>,
+  ): Promise<SignInResult> {
     try {
-      const user = await requestSignInStep(signal, () =>
-        this.client.signIn({ phone, phoneCodeHash: hash, phoneCode: code, abortSignal: signal }),
-      );
+      const user = await requestSignInStep(signal, send);
       return { type: 'ready', profile: profile(user) };
     } catch (error) {
       if (tl.RpcError.is(error, 'SESSION_PASSWORD_NEEDED')) {
@@ -148,7 +172,7 @@ export class TelegramGateway {
         }
       }
     } finally {
-      this.releaseLock();
+      await this.releaseLock();
     }
   }
 
@@ -214,7 +238,7 @@ export async function openTelegramGateway(credentials: Credentials): Promise<Tel
       release,
     );
   } catch (error) {
-    release();
+    await release();
     throw error;
   }
 }

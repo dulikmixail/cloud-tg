@@ -2218,28 +2218,41 @@
     background: light-dark(#97313b, #b53b47);
   }
 
-  .auth-steps {
-    display: flex;
-    gap: 8px;
-    margin: 23px 0;
-  }
-
-  .auth-step {
+  .auth-qr {
     display: grid;
-    width: 23px;
-    height: 23px;
-    color: light-dark(#5e708b, #aab5c5);
-    background: light-dark(#f4f7fc, #1f304c);
-    border: 1px solid light-dark(#e9eff8, #2b405f);
-    border-radius: 50%;
-    font-size: 11px;
-    place-items: center;
+    justify-items: center;
+    margin-top: 20px;
   }
 
-  .auth-step.current {
-    color: var(--on-accent);
-    background: var(--blue-action);
-    border-color: var(--blue-action);
+  .auth-qr img {
+    width: min(100%, 208px);
+    height: auto;
+    border-radius: 8px;
+    image-rendering: pixelated;
+  }
+
+  .auth-qr-status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 208px;
+    color: light-dark(#5e708b, #aab5c5);
+    font-size: 13px;
+  }
+
+  .auth-alternatives {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .auth-alternatives .button {
+    min-height: 38px;
+    padding: 8px 12px;
+    font-size: 12px;
   }
 
   .form-label {

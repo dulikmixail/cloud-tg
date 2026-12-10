@@ -598,7 +598,7 @@ test('streams into a writable file and commits only at completion', async ({ pag
   ).toEqual({ name: 'stream.txt', text: content, committed: 'yes', aborted: null });
 });
 
-test('loads Telegram WebAssembly from the static build and cancels a connection', async ({
+test('opens browser QR sign-in, switches to phone login and cancels the connection', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -619,6 +619,10 @@ test('loads Telegram WebAssembly from the static build and cancels a connection'
   );
   await dialog.getByRole('button', { name: 'Продолжить' }).click();
   expect((await wasm).ok()).toBe(true);
+  await expect(dialog.getByRole('heading', { name: 'Вход по QR-коду' })).toBeVisible();
+  await expect(dialog.getByLabel('API ID', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Войти по номеру' }).click();
+  await expect(dialog.getByLabel('Номер телефона', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Закрыть подключение' }).click();
   await expect(dialog).toHaveCount(0);
   await expect

@@ -8,9 +8,20 @@ const mocks = vi.hoisted(() => ({
     logOut: vi.fn<() => Promise<void>>(),
     sendCode: vi.fn(),
     signIn: vi.fn(),
+    signInQr:
+      vi.fn<
+        (options: {
+          onUrlUpdated: (url: string, expires: Date) => void;
+          onQrScanned: () => void;
+          abortSignal: AbortSignal;
+        }) => Promise<{ id: number; displayName: string }>
+      >(),
     checkPassword: vi.fn(),
     withParams: vi.fn(),
   },
+  isRpcError: vi.fn(
+    (error: unknown, code: string) => error instanceof Error && error.message === code,
+  ),
   clearCredentials: vi.fn<() => void>(),
   deleteDB: vi.fn<(name: string) => Promise<void>>(),
 }));
@@ -20,7 +31,7 @@ vi.mock('@mtcute/web', () => ({
     return mocks.client;
   }),
   InputMedia: { document: vi.fn() },
-  tl: { RpcError: { is: vi.fn(() => false) } },
+  tl: { RpcError: { is: mocks.isRpcError } },
 }));
 
 vi.mock('idb', () => ({ deleteDB: mocks.deleteDB, openDB: vi.fn() }));
@@ -104,6 +115,61 @@ describe('Telegram sign-in cancellation', () => {
       await gateway.close();
     },
   );
+});
+
+describe('Telegram QR sign-in', () => {
+  it('passes through refreshed QR codes and returns the signed-in profile', async () => {
+    const gateway = await openTelegramGateway(credentials);
+    const signal = new AbortController().signal;
+    const onUrlUpdated = vi.fn();
+    const onQrScanned = vi.fn();
+    const expires = new Date();
+    mocks.client.signInQr.mockImplementation((options) => {
+      options.onUrlUpdated('tg://login?token=first', expires);
+      options.onUrlUpdated('tg://login?token=refreshed', expires);
+      options.onQrScanned();
+      return Promise.resolve({ id: 1, displayName: 'Test account' });
+    });
+
+    await expect(gateway.signInQr(onUrlUpdated, onQrScanned, signal)).resolves.toEqual({
+      type: 'ready',
+      profile: { id: '1', name: 'Test account' },
+    });
+    expect(mocks.client.signInQr).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: signal }),
+    );
+    expect(onUrlUpdated.mock.calls).toEqual([
+      ['tg://login?token=first', expires],
+      ['tg://login?token=refreshed', expires],
+    ]);
+    expect(onQrScanned).toHaveBeenCalledTimes(1);
+    await gateway.close();
+  });
+
+  it('reuses the password step when Telegram asks for 2FA after scanning', async () => {
+    mocks.client.signInQr.mockRejectedValue(new Error('SESSION_PASSWORD_NEEDED'));
+    const gateway = await openTelegramGateway(credentials);
+    const signal = new AbortController().signal;
+    await expect(gateway.signInQr(vi.fn(), vi.fn(), signal)).resolves.toEqual({
+      type: 'password',
+    });
+    await gateway.close();
+  });
+
+  it('discards a successful QR reply that arrives after cancellation', async () => {
+    const reply = deferred();
+    mocks.client.signInQr.mockReturnValue(
+      reply.promise.then(() => ({ id: 1, displayName: 'Test account' })),
+    );
+    const gateway = await openTelegramGateway(credentials);
+    const controller = new AbortController();
+    const attempt = gateway.signInQr(vi.fn(), vi.fn(), controller.signal);
+    controller.abort();
+    reply.resolve();
+    await expect(attempt).rejects.toMatchObject({ code: 'ABORTED' });
+    await gateway.close();
+    expect(lockHeld).toBe(false);
+  });
 });
 
 describe('Telegram session shutdown', () => {

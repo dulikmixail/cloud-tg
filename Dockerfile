@@ -8,6 +8,8 @@ RUN npm ci
 
 COPY next.config.ts tsconfig.json ./
 COPY src/ ./src/
+ARG NEXT_PUBLIC_TELEGRAM_API_ID
+ARG NEXT_PUBLIC_TELEGRAM_API_HASH
 RUN npm run build
 
 FROM nginx:stable-alpine

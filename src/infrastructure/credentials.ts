@@ -19,6 +19,14 @@ export function loadCredentials(): Credentials | undefined {
   }
 }
 
+export function loadConfiguredCredentials(): Credentials | undefined {
+  const result = credentialsSchema.safeParse({
+    apiId: Number(process.env['NEXT_PUBLIC_TELEGRAM_API_ID']),
+    apiHash: process.env['NEXT_PUBLIC_TELEGRAM_API_HASH'],
+  });
+  return result.data;
+}
+
 export function saveCredentials(credentials: Credentials): void {
   localStorage.setItem(KEY, JSON.stringify(credentials));
 }
