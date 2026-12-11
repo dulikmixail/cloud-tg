@@ -3,6 +3,8 @@ import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { describe, expect, it, vi } from 'vitest';
 
+import { folderFileKey } from '@/domain/folder-manifest';
+import type { FolderFileCheckpoint } from '@/domain/ports';
 import { checkpointSchema } from '@/domain/ports';
 
 import { IndexedDbCheckpoints } from './checkpoints';
@@ -73,5 +75,54 @@ describe('durable checkpoints', () => {
     expect(await store.inspect('account-b')).toEqual({ valid: [], corrupt: [{ id: otherId }] });
     await store.remove(damagedId);
     expect(await store.inspect('account-a')).toEqual({ valid: [valid], corrupt: [] });
+  });
+
+  it('persists completed files for the same folder and snapshot, with scoped cleanup', async () => {
+    function record(accountId: string): FolderFileCheckpoint {
+      const folderId = crypto.randomUUID();
+      const path = 'folder/a.txt';
+      const sha256 = 'a'.repeat(64);
+      return {
+        accountId,
+        folderId,
+        baseMessageId: 1,
+        file: {
+          path,
+          sha256,
+          lastModified: 42,
+          backup: {
+            id: crypto.randomUUID(),
+            name: 'a.txt',
+            size: 1,
+            createdAt: new Date().toISOString(),
+            partCount: 1,
+            folder: { id: folderId, key: folderFileKey(folderId, path, sha256) },
+            messageId: 2,
+          },
+          parts: [{ index: 0, size: 1, messageId: 3, sha256 }],
+        },
+      };
+    }
+
+    const own = record('account-a');
+    const otherFolder = record('account-a');
+    const otherAccount = record('account-b');
+    const store = new IndexedDbCheckpoints();
+    await Promise.all([
+      store.putFolderFile(own),
+      store.putFolderFile(otherFolder),
+      store.putFolderFile(otherAccount),
+      store.putFolderFile({ ...own, file: { ...own.file, path: 'folder/damaged.txt' } }),
+    ]);
+
+    const reopened = new IndexedDbCheckpoints();
+    expect(await reopened.listFolderFiles(own)).toEqual([own.file]);
+    expect(await reopened.listFolderFiles({ ...own, baseMessageId: 5 })).toEqual([]);
+    await reopened.clearFolderFiles(own.accountId, own.folderId);
+    expect(await store.listFolderFiles(own)).toEqual([]);
+    expect(await store.listFolderFiles(otherFolder)).toEqual([otherFolder.file]);
+    await reopened.clearFolderFiles(own.accountId);
+    expect(await store.listFolderFiles(otherFolder)).toEqual([]);
+    expect(await store.listFolderFiles(otherAccount)).toEqual([otherAccount.file]);
   });
 });

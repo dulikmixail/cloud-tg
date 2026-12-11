@@ -294,6 +294,74 @@ test('keeps folder progress height stable, pauses a worker and reuses the copy',
   await expect(page.getByText('Записано 0 · Уже на диске 1', { exact: false })).toBeVisible();
 });
 
+test('skips hashing confirmed folder files when fast resume is selected', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.showDirectoryPicker = async (): Promise<FileSystemDirectoryHandle> => {
+      const root = await navigator.storage.getDirectory();
+      return root.getDirectoryHandle('resume-source');
+    };
+
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- Invoked with the original handle below.
+    const getFile = FileSystemFileHandle.prototype.getFile;
+    let holdNextFile = true;
+    FileSystemFileHandle.prototype.getFile = async function (
+      this: FileSystemFileHandle,
+    ): Promise<File> {
+      if (this.name === 'next.txt' && holdNextFile) {
+        holdNextFile = false;
+        await new Promise<void>((resolve) => {
+          window.addEventListener(
+            'release-next-file',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      }
+      return getFile.call(this);
+    };
+  });
+
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const directory = await root.getDirectoryHandle('resume-source', { create: true });
+    const done = await directory.getFileHandle('done.bin', { create: true });
+    const bytes = await done.createWritable();
+    await bytes.truncate(8 * 1024 * 1024);
+    await bytes.close();
+    const next = await directory.getFileHandle('next.txt', { create: true });
+    const text = await next.createWritable();
+    await text.write('следующий файл');
+    await text.close();
+  });
+
+  await page.getByRole('button', { name: 'Попробовать демо' }).click();
+  await page.getByRole('button', { name: 'Выбрать папку' }).click();
+  const save = page.getByRole('button', { name: 'Сохранить папку' });
+  const fastResume = page.getByRole('checkbox', { name: 'Быстрое продолжение' });
+  await expect(fastResume).toHaveCount(0);
+  await Promise.all([page.waitForEvent('worker'), save.click()]);
+  const status = page.getByRole('region', { name: 'Копирование папки' });
+  await expect(status.getByText('next.txt', { exact: true })).toBeVisible();
+  await expect(status.getByText('Загружено 1 · Уже было 0')).toBeVisible();
+  await status.getByRole('button', { name: 'Приостановить бэкап папки' }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event('release-next-file')));
+  await expect(page.getByRole('status')).toContainText('Копирование папки приостановлено.');
+
+  const workers: string[] = [];
+  page.on('worker', (worker) => workers.push(worker.url()));
+  await expect(fastResume).not.toBeChecked();
+  await fastResume.check();
+  await save.click();
+  await expect(page.getByRole('status')).toContainText(
+    'Копия папки сохранена. Загружено файлов: 1. Уже были в копии: 1.',
+  );
+  await expect(fastResume).not.toBeChecked();
+  expect(workers).toEqual([]);
+});
+
 test('confirms deletion, removes only the selected backup and updates totals', async ({
   page,
 }, testInfo) => {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { MAX_CHUNK_SIZE, MAX_PARTS } from './constants';
-import type { FolderCatalogEntry, FolderManifest } from './folder-manifest';
+import type { FolderCatalogEntry, FolderFile, FolderManifest } from './folder-manifest';
 import type { CatalogEntry, Manifest, Part } from './manifest';
 import { folderFileOriginSchema, partSchema } from './manifest';
 import type { DeletionScope, DeletionWait, PreparedDeletion } from './storage-deletion';
@@ -45,11 +45,24 @@ export interface CheckpointInspection {
   readonly corrupt: ReadonlyArray<{ readonly id: string }>;
 }
 
+export interface FolderProgressScope {
+  readonly accountId: string;
+  readonly folderId: string;
+  readonly baseMessageId: number;
+}
+
+export interface FolderFileCheckpoint extends FolderProgressScope {
+  readonly file: FolderFile;
+}
+
 export interface CheckpointStore {
   list(accountId: string): Promise<readonly Checkpoint[]>;
   inspect(accountId: string): Promise<CheckpointInspection>;
   put(checkpoint: Checkpoint): Promise<void>;
   remove(id: string): Promise<void>;
+  listFolderFiles(scope: FolderProgressScope): Promise<readonly FolderFile[]>;
+  putFolderFile(checkpoint: FolderFileCheckpoint): Promise<void>;
+  clearFolderFiles(accountId: string, folderId?: string): Promise<void>;
 }
 
 export interface UploadPartRequest {

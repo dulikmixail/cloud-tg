@@ -6,6 +6,7 @@ import type { FolderSource, FolderTarget } from './folder-backup';
 import { backupFolder } from './folder-backup';
 import type { FolderCatalogEntry, FolderManifest } from './folder-manifest';
 import { folderManifestSchema } from './folder-manifest';
+import { hashBlob } from './hashing';
 import { restoreBackup } from './restore';
 import { noProgress, RecordingSink, signal } from './test-helpers';
 
@@ -195,36 +196,129 @@ describe('folder backup', () => {
     expect(await app.transport.loadFolderManifest(before, signal())).toEqual(manifest);
   });
 
-  it('preserves completed files and resumes a partial file after the first run stops', async () => {
-    const app = fixture();
-    const input = source([
-      ['a.txt', 'a'],
-      ['b.txt', '12345678'],
-    ]);
-    const controller = new AbortController();
-    const original = app.transport.uploadPart.bind(app.transport);
-    const upload = vi.spyOn(app.transport, 'uploadPart').mockImplementation(async (request) => {
-      const part = await original(request);
-      if (request.data.size === 4) {
-        controller.abort();
+  it.each([
+    { fastResume: false, recorded: true, expectedFiles: ['a.txt', 'b.txt'] },
+    { fastResume: true, recorded: true, expectedFiles: ['b.txt'] },
+    { fastResume: true, recorded: false, expectedFiles: ['a.txt', 'b.txt'] },
+  ])(
+    'resumes a partial file (fast: $fastResume, recorded: $recorded)',
+    async ({ fastResume, recorded, expectedFiles }) => {
+      const app = fixture();
+      const input = source([
+        ['a.txt', 'a'],
+        ['b.txt', '12345678'],
+      ]);
+      const controller = new AbortController();
+      const original = app.transport.uploadPart.bind(app.transport);
+      const upload = vi.spyOn(app.transport, 'uploadPart').mockImplementation(async (request) => {
+        const part = await original(request);
+        if (request.data.size === 4) {
+          controller.abort();
+        }
+        return part;
+      });
+      await expect(app.run(input, { signal: controller.signal })).rejects.toMatchObject({
+        code: 'ABORTED',
+      });
+      const draft = await app.latest();
+      expect(draft.fileCount).toBeNull();
+      expect(await app.transport.listBackups(signal())).toHaveLength(1);
+      expect((await app.store.list('demo'))[0]?.parts).toHaveLength(1);
+      const progressScope = {
+        accountId: 'demo',
+        folderId: draft.id,
+        baseMessageId: draft.messageId,
+      };
+      expect((await app.store.listFolderFiles(progressScope)).map(({ path }) => path)).toEqual([
+        'a.txt',
+      ]);
+      if (!recorded) {
+        // Simulate an interrupted folder backup from before the browser recorded completed files.
+        await app.store.clearFolderFiles('demo', draft.id);
       }
-      return part;
-    });
-    await expect(app.run(input, { signal: controller.signal })).rejects.toMatchObject({
-      code: 'ABORTED',
-    });
-    expect((await app.latest()).fileCount).toBeNull();
-    expect(await app.transport.listBackups(signal())).toHaveLength(1);
-    expect((await app.store.list('demo'))[0]?.parts).toHaveLength(1);
-    upload.mockRestore();
-    const resumed = vi.spyOn(app.transport, 'uploadPart');
+      upload.mockRestore();
+      const resumed = vi.spyOn(app.transport, 'uploadPart');
+      const hash = vi.fn(hashBlob);
 
-    await expect(app.run(input)).resolves.toEqual({ uploaded: 1, reused: 1, saved: true });
+      await expect(app.run(input, { fastResume, hash })).resolves.toEqual({
+        uploaded: 1,
+        reused: 1,
+        saved: true,
+      });
 
-    expect(resumed).toHaveBeenCalledTimes(1);
-    expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
-    expect(await app.store.list('demo')).toHaveLength(0);
-    expect((await app.latest()).fileCount).toBe(2);
+      const hashedFiles = hash.mock.calls.flatMap(([blob]) =>
+        blob instanceof File ? [blob.name] : [],
+      );
+      expect(hashedFiles).toEqual(expectedFiles);
+      expect(resumed).toHaveBeenCalledTimes(1);
+      expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+      expect(await app.store.list('demo')).toHaveLength(0);
+      expect(await app.store.listFolderFiles(progressScope)).toEqual([]);
+      expect((await app.latest()).fileCount).toBe(2);
+    },
+  );
+
+  it('hashes new, changed and missing files when resuming with saved folder progress', async () => {
+    const app = fixture();
+    const first = source([
+      ['b.txt', 'old'],
+      ['c.txt', 'old'],
+      ['d.txt', 'lost'],
+      ['e.txt', 'keep'],
+    ]);
+    await expect(
+      app.run({
+        ...first,
+        files: [
+          ...first.files,
+          {
+            path: 'z.txt',
+            open: (): Promise<File> => Promise.reject(new Error('disk disconnected')),
+          },
+        ],
+      }),
+    ).rejects.toThrow('disk disconnected');
+
+    const uploaded = await app.transport.listBackups(signal());
+    const lostBackup = uploaded.find(({ name }) => name === 'd.txt');
+    if (!lostBackup) {
+      throw new Error('Expected the previous file backup');
+    }
+    const [lostPart] = (await app.transport.loadManifest(lostBackup, signal())).parts;
+    const hasPart = app.transport.hasPart.bind(app.transport);
+    vi.spyOn(app.transport, 'hasPart').mockImplementation((messageId, request) =>
+      messageId === lostPart?.messageId ? Promise.resolve(false) : hasPart(messageId, request),
+    );
+
+    const current = source([
+      ['a.txt', 'new earlier file'],
+      ['c.txt', 'new size'],
+      ['d.txt', 'lost'],
+      ['e.txt', 'keep'],
+    ]);
+    const changedTime = source([['b.txt', 'new']], [], 43);
+    const hash = vi.fn(hashBlob);
+    await expect(
+      app.run(
+        { ...current, files: [...current.files, ...changedTime.files] },
+        { fastResume: true, hash },
+      ),
+    ).resolves.toEqual({ uploaded: 4, reused: 1, saved: true });
+    expect(hash.mock.calls.flatMap(([blob]) => (blob instanceof File ? [blob.name] : []))).toEqual([
+      'a.txt',
+      'b.txt',
+      'c.txt',
+      'd.txt',
+    ]);
+    const manifest = await app.manifest();
+    expect(manifest.files.map(({ path }) => path)).toEqual([
+      'a.txt',
+      'b.txt',
+      'c.txt',
+      'd.txt',
+      'e.txt',
+    ]);
+    expect(manifest.files.find(({ path }) => path === 'd.txt')?.backup.id).not.toBe(lostBackup.id);
   });
 
   it('keeps the last complete tree when an update fails halfway', async () => {

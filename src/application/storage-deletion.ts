@@ -58,10 +58,19 @@ export async function prepareStorageDeletion(
           // Attempt the remaining records even when one record cannot be removed.
         }
       }
+      const clearedFolderFiles = await store
+        .clearFolderFiles(transport.accountId, scope.kind === 'folder' ? scope.id : undefined)
+        .then(
+          () => true,
+          () => false,
+        );
       return {
         ...result,
         clearedCheckpoints,
-        cleanupFailed: inspection === undefined || clearedCheckpoints !== checkpointIds.size,
+        cleanupFailed:
+          inspection === undefined ||
+          clearedCheckpoints !== checkpointIds.size ||
+          !clearedFolderFiles,
       };
     },
   };

@@ -32,6 +32,7 @@ interface FolderBackupOptions {
   readonly signal: AbortSignal;
   readonly chunkSize?: number;
   readonly maxFileSize?: number;
+  readonly fastResume?: boolean;
   readonly hash?: BlobHasher;
   readonly knownBackups: readonly CatalogEntry[];
   readonly onFolder: (entry: FolderCatalogEntry) => void;
@@ -77,6 +78,7 @@ export async function backupFolder(
 ): Promise<{ readonly uploaded: number; readonly reused: number; readonly saved: boolean }> {
   const { signal, onFolder, onFile, onProgress, onTransferProgress } = options;
   const { id, name } = target;
+  const { accountId } = transport;
   assertNotAborted(signal);
   const remote = (await transport.listFolders(signal)).find((entry) => entry.id === id);
   const latest =
@@ -94,18 +96,31 @@ export async function backupFolder(
     directories: [],
     files: [],
   } as const;
-  if (latest) {
-    onFolder(latest);
-  } else {
-    // Register the folder before sending data so even an interrupted first run can be selected again.
-    onFolder(await transport.commitFolder(draft, signal));
+  // Register the folder before sending data so even an interrupted first run can be selected again.
+  const base = latest ?? (await transport.commitFolder(draft, signal));
+  onFolder(base);
+  const progressScope = { accountId, folderId: id, baseMessageId: base.messageId };
+  if (latest && !options.fastResume) {
+    await checkpoints.clearFolderFiles(accountId, id);
   }
+  const savedProgress = options.fastResume
+    ? await checkpoints.listFolderFiles(progressScope).catch(() => [])
+    : [];
 
   const currentPaths = new Set(source.files.map(({ path }) => path));
   const previousFiles = new Map(
     previous?.files.filter(({ path }) => currentPaths.has(path)).map((file) => [file.path, file]),
   );
-  const available = await transport.availableBackups([...previousFiles.values()], signal);
+  const savedFiles = new Map(
+    savedProgress.filter(({ path }) => currentPaths.has(path)).map((file) => [file.path, file]),
+  );
+  const references = new Map(
+    [...previousFiles.values(), ...savedFiles.values()].map((file) => [
+      file.backup.messageId,
+      file,
+    ]),
+  );
+  const available = await transport.availableBackups([...references.values()], signal);
   const candidates = new Map<string, CatalogEntry[]>();
   if (latest) {
     const entries = await transport.listBackups(signal, id);
@@ -124,11 +139,9 @@ export async function backupFolder(
       }
     }
   }
-  const pending = new Set(
-    (await checkpoints.list(transport.accountId))
-      .filter((item) => item.folder?.id === id)
-      .map((item) => item.id),
-  );
+  const pendingFiles = (await checkpoints.list(accountId)).filter((item) => item.folder?.id === id);
+  const pending = new Set(pendingFiles.map(({ id }) => id));
+  const pendingNames = new Set(pendingFiles.map(({ name }) => name));
   const directories = source.directories.toSorted();
   const files: FolderFile[] = [];
   let uploaded = 0;
@@ -146,8 +159,22 @@ export async function backupFolder(
     const saving = { stage: 'saving', path, total, uploaded, reused } as const;
     onProgress(saving);
     const file = await input.open();
+    assertNotAborted(signal);
     if (options.maxFileSize !== undefined && file.size > options.maxFileSize) {
       throw new BackupError('LIMIT', `Файл «${path}» превышает лимит деморежима 32 МиБ.`);
+    }
+    const saved = savedFiles.get(path);
+    // Older per-file checkpoints have only the basename. Keep full verification for any match.
+    if (
+      saved?.backup.size === file.size &&
+      saved.backup.name === file.name &&
+      saved.lastModified === file.lastModified &&
+      available.has(saved.backup.messageId) &&
+      !pendingNames.has(file.name)
+    ) {
+      files.push(saved);
+      reused += 1;
+      continue;
     }
     const hashFileData: BlobHasher = async (blob, abortSignal, onHashed) => {
       try {
@@ -174,12 +201,15 @@ export async function backupFolder(
     const sha256 = await hashFileData(file, signal, reportHashProgress);
     assertNotAborted(signal);
     onProgress(saving);
-    const old = previousFiles.get(path);
     const key = folderFileKey(id, path, sha256);
+    const confirmed = [saved, previousFiles.get(path)].find(
+      (entry) =>
+        entry?.sha256 === sha256 &&
+        entry.backup.size === file.size &&
+        available.has(entry.backup.messageId),
+    );
     let reference =
-      old?.sha256 === sha256 && old.backup.size === file.size && available.has(old.backup.messageId)
-        ? old
-        : await findReusableFile(candidates.get(key) ?? [], file, transport, signal);
+      confirmed ?? (await findReusableFile(candidates.get(key) ?? [], file, transport, signal));
     if (reference) {
       if (pending.has(reference.backup.id)) {
         await checkpoints.remove(reference.backup.id);
@@ -199,13 +229,16 @@ export async function backupFolder(
       onFile(entry);
       uploaded += 1;
     }
-    files.push({
+    const processed = {
       path,
       sha256,
       lastModified: file.lastModified,
       backup: reference.backup,
       parts: reference.parts,
-    });
+    };
+    // This cache speeds up a future resume. The published file still supports a full recheck.
+    await checkpoints.putFolderFile({ ...progressScope, file: processed }).catch(() => undefined);
+    files.push(processed);
   }
 
   assertNotAborted(signal);
@@ -216,10 +249,11 @@ export async function backupFolder(
     directories,
     files,
   };
-  if (previous?.status === 'complete' && sameFolderContents(previous, manifest)) {
-    return { uploaded, reused, saved: false };
+  const saved = previous?.status !== 'complete' || !sameFolderContents(previous, manifest);
+  if (saved) {
+    onProgress({ stage: 'committing', total, uploaded, reused });
+    onFolder(await transport.commitFolder(manifest, signal));
   }
-  onProgress({ stage: 'committing', total, uploaded, reused });
-  onFolder(await transport.commitFolder(manifest, signal));
-  return { uploaded, reused, saved: true };
+  await checkpoints.clearFolderFiles(accountId, id).catch(() => undefined);
+  return { uploaded, reused, saved };
 }

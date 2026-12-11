@@ -1,5 +1,5 @@
 import { assertNotAborted, BackupError } from '@/domain/errors';
-import type { FolderCatalogEntry, FolderManifest } from '@/domain/folder-manifest';
+import type { FolderCatalogEntry, FolderFile, FolderManifest } from '@/domain/folder-manifest';
 import {
   folderMetadata,
   isNewerFolderEntry,
@@ -16,6 +16,8 @@ import type {
   CheckpointInspection,
   CheckpointStore,
   FindPartRequest,
+  FolderFileCheckpoint,
+  FolderProgressScope,
   UploadPartRequest,
 } from '@/domain/ports';
 import type { BackupDocument, DeletionScope, PreparedDeletion } from '@/domain/storage-deletion';
@@ -24,6 +26,7 @@ import { uploadBackup } from '@/domain/upload';
 
 export class MemoryCheckpoints implements CheckpointStore {
   private readonly records = new Map<string, Checkpoint>();
+  private readonly folderFiles = new Map<string, FolderFileCheckpoint>();
 
   public list(accountId: string): Promise<readonly Checkpoint[]> {
     return Promise.resolve(
@@ -42,6 +45,37 @@ export class MemoryCheckpoints implements CheckpointStore {
 
   public remove(id: string): Promise<void> {
     this.records.delete(id);
+    return Promise.resolve();
+  }
+
+  public listFolderFiles(scope: FolderProgressScope): Promise<readonly FolderFile[]> {
+    return Promise.resolve(
+      [...this.folderFiles.values()]
+        .filter(
+          (item) =>
+            item.accountId === scope.accountId &&
+            item.folderId === scope.folderId &&
+            item.baseMessageId === scope.baseMessageId,
+        )
+        .map(({ file }) => file),
+    );
+  }
+
+  public putFolderFile(checkpoint: FolderFileCheckpoint): Promise<void> {
+    const { accountId, folderId, file } = checkpoint;
+    this.folderFiles.set(JSON.stringify([accountId, folderId, file.path]), checkpoint);
+    return Promise.resolve();
+  }
+
+  public clearFolderFiles(accountId: string, folderId?: string): Promise<void> {
+    for (const [key, record] of this.folderFiles) {
+      if (
+        record.accountId === accountId &&
+        (folderId === undefined || record.folderId === folderId)
+      ) {
+        this.folderFiles.delete(key);
+      }
+    }
     return Promise.resolve();
   }
 }

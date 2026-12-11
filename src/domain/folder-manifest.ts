@@ -31,7 +31,7 @@ export const folderCatalogEntrySchema = folderMetadataSchema
   .extend({ messageId: messageIdSchema })
   .readonly();
 
-const folderFileSchema = z
+export const folderFileSchema = z
   .strictObject({
     path: relativePathSchema,
     sha256: sha256Schema,
@@ -39,6 +39,19 @@ const folderFileSchema = z
     backup: catalogEntrySchema,
     parts: z.array(partSchema).max(MAX_PARTS).readonly(),
   })
+  .refine(({ path, backup, parts, sha256 }) => {
+    const folder = backup.folder;
+    return (
+      folder !== undefined &&
+      backup.name === path.split('/').at(-1) &&
+      folder.key === folderFileKey(folder.id, path, sha256) &&
+      parts.length === backup.partCount &&
+      parts.reduce((total, part) => total + part.size, 0) === backup.size &&
+      new Set([backup.messageId, ...parts.map((part) => part.messageId)]).size ===
+        parts.length + 1 &&
+      parts.every((part, index) => part.index === index)
+    );
+  }, 'Inconsistent folder file references')
   .readonly();
 
 export const folderManifestSchema = z
@@ -69,26 +82,24 @@ export const folderManifestSchema = z
     ) {
       return false;
     }
-    return manifest.files.every(({ path, backup, parts, sha256 }) => {
-      if (paths.has(path) || !parentExists(path) || messageIds.has(backup.messageId)) {
+    return manifest.files.every(({ path, backup, parts }) => {
+      if (
+        backup.folder?.id !== manifest.id ||
+        paths.has(path) ||
+        !parentExists(path) ||
+        messageIds.has(backup.messageId)
+      ) {
         return false;
       }
       paths.add(path);
       messageIds.add(backup.messageId);
-      return (
-        backup.name === path.split('/').at(-1) &&
-        backup.folder?.id === manifest.id &&
-        backup.folder.key === folderFileKey(manifest.id, path, sha256) &&
-        parts.length === backup.partCount &&
-        parts.reduce((total, part) => total + part.size, 0) === backup.size &&
-        parts.every((part, index) => {
-          if (part.index !== index || messageIds.has(part.messageId)) {
-            return false;
-          }
-          messageIds.add(part.messageId);
-          return true;
-        })
-      );
+      return parts.every((part) => {
+        if (messageIds.has(part.messageId)) {
+          return false;
+        }
+        messageIds.add(part.messageId);
+        return true;
+      });
     });
   }, 'Inconsistent folder tree or file references')
   .readonly();

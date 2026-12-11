@@ -38,7 +38,7 @@ interface DriveActions {
   readonly upload: (files: readonly File[]) => void;
   readonly chooseFolder: () => void;
   readonly selectFolderTarget: (id: string) => void;
-  readonly saveFolder: () => void;
+  readonly saveFolder: (fastResume: boolean) => void;
   readonly restoreFolder: (entry: FolderCatalogEntry) => void;
   readonly restoreFolderFile: (file: FolderFile) => void;
   readonly restore: (entry: CatalogEntry) => void;
@@ -210,6 +210,7 @@ export function useDrive(session: AppSession): DriveActions {
   async function performFolderBackup(
     selection: FolderSelection,
     target: FolderTarget,
+    fastResume: boolean,
     signal: AbortSignal,
   ): Promise<void> {
     function rememberTarget(folder: FolderTarget): void {
@@ -226,6 +227,7 @@ export function useDrive(session: AppSession): DriveActions {
       const result = await backupFolder(source, target, session.transport, session.checkpoints, {
         signal,
         hash: hashBlobInBrowser,
+        fastResume,
         knownBackups: state.entries,
         ...(session.mode === 'demo' ? { chunkSize: MEBIBYTE, maxFileSize: 32 * MEBIBYTE } : {}),
         onFolder(latest: FolderCatalogEntry) {
@@ -577,7 +579,7 @@ export function useDrive(session: AppSession): DriveActions {
           : current,
       );
     },
-    saveFolder(): void {
+    saveFolder(fastResume): void {
       const selection = state.folderSelection;
       if (!selection || !state.storageAvailable || state.loading || state.folderCatalog.loading) {
         return;
@@ -590,7 +592,7 @@ export function useDrive(session: AppSession): DriveActions {
         return;
       }
       startOperation(
-        (signal) => performFolderBackup(selection, target, signal),
+        (signal) => performFolderBackup(selection, target, fastResume, signal),
         'Копирование папки приостановлено. Чтобы продолжить, запустите ту же копию снова.',
       );
     },

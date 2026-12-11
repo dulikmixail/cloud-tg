@@ -31,6 +31,7 @@ describe('cleanup of local upload checkpoints', () => {
     const unrelated = checkpoint(transport.accountId, crypto.randomUUID());
     const otherAccount = checkpoint('other-account', id);
     await Promise.all([store.put(own), store.put(unrelated), store.put(otherAccount)]);
+    const clearFolderFiles = vi.spyOn(store, 'clearFolderFiles');
 
     const plan = await prepareStorageDeletion(
       { kind: 'folder', id, name: 'Test' },
@@ -46,6 +47,7 @@ describe('cleanup of local upload checkpoints', () => {
     });
     expect(await store.list(transport.accountId)).toEqual([unrelated]);
     expect(await store.list('other-account')).toEqual([otherAccount]);
+    expect(clearFolderFiles).toHaveBeenCalledWith(transport.accountId, id);
   });
 
   it('keeps checkpoints until the confirmed remote cleanup succeeds', async () => {
@@ -53,6 +55,7 @@ describe('cleanup of local upload checkpoints', () => {
     const store = new MemoryCheckpoints();
     const own = checkpoint(transport.accountId);
     await store.put(own);
+    const clearFolderFiles = vi.spyOn(store, 'clearFolderFiles');
     const remove = vi.fn().mockRejectedValue(new Error('offline'));
     vi.spyOn(transport, 'prepareDeletion').mockResolvedValue({
       counts: { files: 1, folders: 0, parts: 1 },
@@ -61,6 +64,7 @@ describe('cleanup of local upload checkpoints', () => {
     const plan = await prepareStorageDeletion({ kind: 'drive' }, transport, store, signal());
     await expect(plan.run(signal(), noProgress)).rejects.toThrow('offline');
     expect(await store.list(transport.accountId)).toEqual([own]);
+    expect(clearFolderFiles).not.toHaveBeenCalled();
   });
 
   it('includes corrupt local records in a full disk cleanup', async () => {

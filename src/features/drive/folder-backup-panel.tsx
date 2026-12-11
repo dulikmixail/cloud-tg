@@ -1,5 +1,6 @@
 import { FolderClosed, Pause } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
+import { useId, useState } from 'react';
 
 import { formatBytes, formatDate } from '@/components/format';
 import { TransferMeter } from '@/components/transfer-card';
@@ -16,7 +17,7 @@ interface FolderBackupPanelProps {
   readonly demo: boolean;
   readonly onChoose: () => void;
   readonly onSelect: (id: string) => void;
-  readonly onSave: () => void;
+  readonly onSave: (fastResume: boolean) => void;
 }
 
 export function FolderBackupPanel({
@@ -29,6 +30,8 @@ export function FolderBackupPanel({
   onSave,
 }: FolderBackupPanelProps): JSX.Element {
   const destination = selection?.targets.find((target) => target.id === selection.targetId);
+  const [fastResume, setFastResume] = useState(false);
+  const resumeHintId = useId();
   return (
     <section className="folder-backup" aria-labelledby="folder-backup-title">
       <div className="folder-backup-header">
@@ -39,7 +42,10 @@ export function FolderBackupPanel({
         <button
           type="button"
           className="button button-secondary button-small"
-          onClick={onChoose}
+          onClick={() => {
+            setFastResume(false);
+            onChoose();
+          }}
           disabled={busy || !supported}
         >
           Выбрать папку
@@ -58,6 +64,7 @@ export function FolderBackupPanel({
               <select
                 value={selection.targetId}
                 onChange={(event) => {
+                  setFastResume(false);
                   onSelect(event.currentTarget.value);
                 }}
                 disabled={busy}
@@ -77,10 +84,33 @@ export function FolderBackupPanel({
               </select>
             </label>
           )}
+          {destination?.latest && (
+            <div className="folder-backup-resume">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={fastResume}
+                  disabled={busy}
+                  aria-describedby={resumeHintId}
+                  onChange={(event) => {
+                    setFastResume(event.currentTarget.checked);
+                  }}
+                />
+                Быстрое продолжение
+              </label>
+              <p id={resumeHintId} className="muted">
+                Пропускает повторный SHA-256 у подтверждённых файлов. Для той же папки с
+                неизменившимся содержимым.
+              </p>
+            </div>
+          )}
           <button
             type="button"
             className="button button-primary button-small"
-            onClick={onSave}
+            onClick={() => {
+              onSave(fastResume && destination?.latest !== undefined);
+              setFastResume(false);
+            }}
             disabled={busy || !selection.targetId}
           >
             {destination?.latest && destination.latest.fileCount !== null
